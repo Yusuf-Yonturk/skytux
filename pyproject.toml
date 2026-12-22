@@ -3,22 +3,22 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [project]
-name = "kwinpilot"
+name = "skytux"
 version = "0.1.0"
 description = "Computer use for KDE Plasma Wayland: a local MCP server that lets an AI assistant see and control the windows you allow"
 readme = "README.md"
 authors = [{ name = "Yusuf Yontürk" }]
-keywords = ["computer-use", "mcp", "mcp-server", "claude-code", "desktop-automation", "linux", "wayland", "kde", "plasma", "kwin"]
+keywords = ["computer-use", "mcp", "mcp-server", "claude-code", "desktop-automation", "linux", "wayland", "kde", "plasma", "kwin", "skydive"]
 requires-python = ">=3.11"
 license = "MIT"
 dependencies = ["Pillow", "PyGObject"]
 
 [project.urls]
-Repository = "https://github.com/Yusuf-Yonturk/kwinpilot"
-Issues = "https://github.com/Yusuf-Yonturk/kwinpilot/issues"
+Repository = "https://github.com/Yusuf-Yonturk/skytux"
+Issues = "https://github.com/Yusuf-Yonturk/skytux/issues"
 
 [project.scripts]
-kwinpilot = "kwinpilot.__main__:main"
+skytux = "skytux.__main__:main"
 
 [tool.hatch.build.targets.wheel]
-packages = ["kwinpilot"]
+packages = ["skytux"]

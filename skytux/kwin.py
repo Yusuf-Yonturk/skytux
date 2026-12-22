@@ -9,7 +9,7 @@ from .model import Job, Rect, Scene, Stop, Window
 _KWIN = "org.kde.KWin"
 _SCRIPTING = "org.kde.kwin.Scripting"
 _SCRIPT = "org.kde.kwin.Script"
-_REPLY = "org.kwinpilot.Reply"
+_REPLY = "org.skytux.Reply"
 _REPLY_XML = f"""<node><interface name="{_REPLY}">
 <method name="Reply"><arg type="s" direction="in"/><arg type="s" direction="in"/></method>
 </interface></node>"""
@@ -99,8 +99,8 @@ class KWin:
         bus = self.bus
         context = bus.glib.MainContext.new()
         nonce = secrets.token_hex(24)
-        name = f"kwinpilot_{nonce}"
-        path = f"/org/kwinpilot/{name}"
+        name = f"skytux_{nonce}"
+        path = f"/org/skytux/{name}"
         reply = []
 
         def receive(_connection, sender, _path, _interface, _method, params, invocation, *_user_data):

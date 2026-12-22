@@ -13,7 +13,7 @@ from pathlib import Path
 from .model import Stop
 
 _ENGLISH = {
-    "title": "KWinPilot permission",
+    "title": "SkyTux permission",
     "question": "May the AI assistant see and use {app}?",
     "plain": "What it sees goes to the assistant's provider, and in {app} it can do whatever you can: send, buy, "
              "delete. Text on the screen may mislead it.",
@@ -31,7 +31,7 @@ _ENGLISH = {
     "every": "All applications",
 }
 _TURKISH = {
-    "title": "KWinPilot izni",
+    "title": "SkyTux izni",
     "question": "Yapay zeka asistanı {app} uygulamasını görüp kullanabilsin mi?",
     "plain": "Gördükleri asistanın sağlayıcısına gider ve {app} içinde senin yapabildiğin her şeyi yapabilir: "
              "gönderme, satın alma, silme. Ekrandaki yazılar onu yanıltabilir.",
@@ -51,7 +51,7 @@ _TURKISH = {
 
 
 def _file():
-    return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "kwinpilot" / "allowed"
+    return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "skytux" / "allowed"
 
 
 def load():
@@ -88,7 +88,7 @@ def ask(job, window, tier, steps=None):
     gi.require_version("Gtk", "3.0")
     from gi.repository import Gdk, GLib, Gtk
 
-    GLib.set_prgname("kwinpilot")
+    GLib.set_prgname("skytux")
     if not Gtk.init_check(None)[0]:
         raise Stop("Could not show the permission window.")
     language = next((os.environ[k] for k in ("LC_ALL", "LC_MESSAGES", "LANG") if os.environ.get(k)), "")

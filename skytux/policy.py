@@ -56,7 +56,7 @@ def tier(app):
     """What the user is told about an application: "plain", "risky", or "never" because it is off limits."""
     name = app.casefold()
     parts = re.findall(r"[a-z0-9]+", name)
-    if (not parts or name == "kwinpilot" or is_portal(app) or {"proton", "pass"} <= set(parts)
+    if (not parts or name == "skytux" or is_portal(app) or {"proton", "pass"} <= set(parts)
             or any(part in _NEVER or part.startswith(_NEVER_PREFIXES) or part.endswith("askpass") for part in parts)):
         return "never"
     if ("cosmic-term" in name or "gnome.console" in name

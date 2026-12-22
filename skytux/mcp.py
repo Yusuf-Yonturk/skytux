@@ -75,17 +75,17 @@ def session_lock():
     if not runtime:
         raise Stop("XDG_RUNTIME_DIR is required.")
     try:
-        descriptor = os.open(os.path.join(runtime, "kwinpilot.lock"),
+        descriptor = os.open(os.path.join(runtime, "skytux.lock"),
                              os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     except OSError:
-        raise Stop("Could not open the KWinPilot session lock.") from None
+        raise Stop("Could not open the SkyTux session lock.") from None
     try:
         try:
             fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise Stop("Another assistant session is using the desktop. Try again shortly.") from None
         except OSError:
-            raise Stop("Could not lock the KWinPilot session.") from None
+            raise Stop("Could not lock the SkyTux session.") from None
         yield
     finally:
         os.close(descriptor)
@@ -163,7 +163,7 @@ class Server:
                 protocol = params.get("protocolVersion")
                 version = protocol if type(protocol) is str and protocol in _SUPPORTED else "2024-11-05"
                 result = {"protocolVersion": version, "capabilities": {"tools": {}},
-                          "serverInfo": {"name": "kwinpilot", "version": __version__},
+                          "serverInfo": {"name": "skytux", "version": __version__},
                           "instructions": _INSTRUCTIONS}
             elif method == "ping":
                 result = {}

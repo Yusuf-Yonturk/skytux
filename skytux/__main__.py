@@ -8,7 +8,7 @@ from .policy import Policy, read_shortcuts
 def main():
     apps = sys.argv[1:]
     if any(app.startswith("-") for app in apps):
-        print("Usage: kwinpilot [APP...]\nAPP is allowed from the start, '*' allows all; the user is asked about others.",
+        print("Usage: skytux [APP...]\nAPP is allowed from the start, '*' allows all; the user is asked about others.",
               file=sys.stderr)
         return 2
     sys.stdin.reconfigure(encoding="utf-8", errors="replace")

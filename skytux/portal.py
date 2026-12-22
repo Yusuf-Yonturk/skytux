@@ -20,7 +20,7 @@ _TOKEN = "portal-token"
 @contextmanager
 def _token_directory(create):
     state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
-    path = state.resolve() / "kwinpilot"
+    path = state.resolve() / "skytux"
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     directory = os.open(path.anchor, flags)
     try:
@@ -199,7 +199,7 @@ class Portal:
             if self.session != session:
                 raise Stop("The portal returned an unexpected session path.")
 
-            remember = os.environ.get("KWINPILOT_REMEMBER") != "0"  # KDE's dialog asks the user
+            remember = os.environ.get("SKYTUX_REMEMBER") != "0"  # KDE's dialog asks the user
             options = {"types": variant("u", 3), "persist_mode": variant("u", 2 if remember else 0)}
             restore = _read_token() if remember else None
             if restore:

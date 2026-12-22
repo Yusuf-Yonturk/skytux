@@ -11,12 +11,12 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from kwinpilot.camera import Camera
-from kwinpilot.desktop import Desktop
-from kwinpilot.keys import parse
-from kwinpilot.kwin import KWin
-from kwinpilot.model import Job, Rect, Scene, Stop, Window
-from kwinpilot.portal import Portal
+from skytux.camera import Camera
+from skytux.desktop import Desktop
+from skytux.keys import parse
+from skytux.kwin import KWin
+from skytux.model import Job, Rect, Scene, Stop, Window
+from skytux.portal import Portal
 
 
 class Variant:
@@ -150,7 +150,7 @@ class FakeBus:
             self.script = Path(self.script_file).read_text()
             return (7,)
         if method == "run":
-            nonce = self.script_name.removeprefix("kwinpilot_")
+            nonce = self.script_name.removeprefix("skytux_")
             attempts = [
                 (":1.91", nonce, "spoof"), (":1.2", "wrong", "spoof"),
             ]
@@ -217,8 +217,8 @@ class KWinTests(unittest.TestCase):
 class PortalTests(unittest.TestCase):
     def setUp(self):
         state = self.enterContext(tempfile.TemporaryDirectory())
-        self.enterContext(patch.dict(os.environ, {"XDG_STATE_HOME": state, "KWINPILOT_REMEMBER": "0"}))
-        self.token = Path(state, "kwinpilot", "portal-token")
+        self.enterContext(patch.dict(os.environ, {"XDG_STATE_HOME": state, "SKYTUX_REMEMBER": "0"}))
+        self.token = Path(state, "skytux", "portal-token")
         self.bus = FakeBus()
         self.portal = Portal(self.bus)
         self.addCleanup(self.portal.close)
@@ -244,7 +244,7 @@ class PortalTests(unittest.TestCase):
         self.assertEqual(self.portal.pipewire_fd(Job()), 42)
 
     def test_remember_secure_token_and_delete_on_closed(self):
-        del os.environ["KWINPILOT_REMEMBER"]
+        del os.environ["SKYTUX_REMEMBER"]
         self.token.parent.mkdir(mode=0o700)
         self.token.write_text("old-token")
         self.token.chmod(0o600)
@@ -271,7 +271,7 @@ class PortalTests(unittest.TestCase):
         self.assertEqual(len(self.bus.calls), before)
 
     def test_token_symlink_is_replaced_without_following(self):
-        del os.environ["KWINPILOT_REMEMBER"]
+        del os.environ["SKYTUX_REMEMBER"]
         self.token.parent.mkdir(mode=0o700)
         outside = self.token.parent.parent / "unchanged"
         outside.write_text("keep")
@@ -283,7 +283,7 @@ class PortalTests(unittest.TestCase):
         self.assertEqual(outside.read_text(), "keep")
 
     def test_session_survives_when_the_answer_cannot_be_stored(self):
-        del os.environ["KWINPILOT_REMEMBER"]
+        del os.environ["SKYTUX_REMEMBER"]
         self.token.parent.mkdir(mode=0o755)
         self.token.parent.chmod(0o755)
         self.portal.connect(Job())
@@ -291,7 +291,7 @@ class PortalTests(unittest.TestCase):
         self.assertFalse(self.token.exists())
 
     def test_answer_is_stored_below_a_linked_home(self):
-        del os.environ["KWINPILOT_REMEMBER"]
+        del os.environ["SKYTUX_REMEMBER"]
         link = Path(self.enterContext(tempfile.TemporaryDirectory()), "home")
         link.symlink_to(os.environ["XDG_STATE_HOME"])
         os.environ["XDG_STATE_HOME"] = str(link)

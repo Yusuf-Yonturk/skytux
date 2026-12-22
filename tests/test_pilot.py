@@ -13,12 +13,12 @@ from unittest.mock import patch
 
 from PIL import Image
 
-from kwinpilot import __main__, consent
-from kwinpilot.mcp import Server, session_lock
-from kwinpilot.model import Rect, Scene, Stop, Window
-from kwinpilot.pilot import Pilot
-from kwinpilot.policy import Policy, read_shortcuts, tier
-from kwinpilot.view import render, same_sample, stability_sample
+from skytux import __main__, consent
+from skytux.mcp import Server, session_lock
+from skytux.model import Rect, Scene, Stop, Window
+from skytux.pilot import Pilot
+from skytux.policy import Policy, read_shortcuts, tier
+from skytux.view import render, same_sample, stability_sample
 
 MONITOR = Rect(0, 0, 100, 80)
 TARGET = Window("one", "Editor", "Allowed title", 10, Rect(0, 0, 80, 60), True)
@@ -62,7 +62,7 @@ class PolicyTests(unittest.TestCase):
             "plain": ("brave-browser", "org.kde.okular", "org.kde.kwrite", "Footage", "vlc"),
             "risky": ("org.kde.konsole", "Alacritty", "org.wezfurlong.wezterm", "com.system76.CosmicTerm",
                      "code-oss", "qterminal", "cool-retro-term", "org.gnome.Builder", "org.kde.dolphin", "org.kde.kate", "Antigravity IDE", "systemsettings", "org.kde.krunner", "xterm", "gnome-terminal-server"),
-            "never": ("plasmashell", "kwalletd6", "org.kde.ksecretd", "org.kde.secretprompter", "ksshaskpass", "QtPass", "org.keepassxc.KeePassXC", "com.anthropic.Claude", "kwinpilot",
+            "never": ("plasmashell", "kwalletd6", "org.kde.ksecretd", "org.kde.secretprompter", "ksshaskpass", "QtPass", "org.keepassxc.KeePassXC", "com.anthropic.Claude", "skytux",
                       "org.freedesktop.impl.portal.desktop.kde", "xdg-desktop-portal-gnome", "Proton Pass", "", " "),
         }.items():
             for name in names:
@@ -327,7 +327,7 @@ class PilotTests(unittest.TestCase):
         self.clock = Clock()
         self.desktop = Desktop()
         self.pilot = Pilot(self.desktop, rule(), self.consent)
-        timer = patch("kwinpilot.pilot.time", self.clock)
+        timer = patch("skytux.pilot.time", self.clock)
         timer.start()
         self.addCleanup(timer.stop)
 
@@ -412,7 +412,7 @@ class PilotTests(unittest.TestCase):
             pass
         self.assertEqual(self.consent.stored, {"*"})
         self.assertTrue(self.pilot.policy.allows(replace(OTHER, app="konsole")))
-        for app in ("org.keepassxc.KeePassXC", "claude", "kwinpilot", "org.freedesktop.impl.portal.desktop.kde"):
+        for app in ("org.keepassxc.KeePassXC", "claude", "skytux", "org.freedesktop.impl.portal.desktop.kde"):
             with self.subTest(app=app), self.assertRaisesRegex(Stop, "off limits"):
                 with self.pilot._permission(self.clock, replace(OTHER, app=app)):
                     self.fail("allowed")
@@ -420,7 +420,7 @@ class PilotTests(unittest.TestCase):
 
     def test_off_limits_application_is_never_asked_about(self):
         self.consent.answer = "app"
-        for app in ("org.kde.kwalletd6", "claude", "com.anthropic.Claude", "kwinpilot", "KeePassXC", ""):
+        for app in ("org.kde.kwalletd6", "claude", "com.anthropic.Claude", "skytux", "KeePassXC", ""):
             self.desktop.windows = (replace(OTHER, app=app),)
             with self.subTest(app=app), self.assertRaisesRegex(Stop, "off limits"):
                 self.shot(OTHER.id)
@@ -875,11 +875,11 @@ class MCPTests(unittest.TestCase):
                     with session_lock():
                         self.fail("acquired the lock twice")
             with session_lock():
-                self.assertTrue(Path(runtime, "kwinpilot.lock").is_file())
+                self.assertTrue(Path(runtime, "skytux.lock").is_file())
         output = io.StringIO()
-        with patch("sys.argv", ["kwinpilot", "--help"]), patch("sys.stderr", output):
+        with patch("sys.argv", ["skytux", "--help"]), patch("sys.stderr", output):
             self.assertEqual(__main__.main(), 2)
-        self.assertTrue(output.getvalue().startswith("Usage: kwinpilot [APP...]\n"))
+        self.assertTrue(output.getvalue().startswith("Usage: skytux [APP...]\n"))
 
     def test_answers_are_stored_privately(self):
         with (tempfile.TemporaryDirectory(dir=".") as config,
@@ -888,7 +888,7 @@ class MCPTests(unittest.TestCase):
             consent.remember("Brave-Browser")
             consent.remember("org.kde.dolphin")
             self.assertEqual(consent.load(), {"brave-browser", "org.kde.dolphin"})
-            file = Path(config, "kwinpilot", "allowed")
+            file = Path(config, "skytux", "allowed")
             self.assertEqual(file.stat().st_mode & 0o777, 0o600)
             file.write_text(file.read_text().replace("org.kde.dolphin\n", "\n"))
             self.assertEqual(consent.load(), {"brave-browser"})
@@ -898,7 +898,7 @@ class MCPTests(unittest.TestCase):
     def test_runtime_source_has_no_forbidden_imports_or_calls(self):
         banned = {"subprocess", "socket", "urllib", "http", "ctypes", "uinput"}
         calls = banned | {"exec", "eval", "system", "popen", "__import__", "ScreenShot2"}
-        source = Path(__file__).resolve().parents[1] / "kwinpilot"
+        source = Path(__file__).resolve().parents[1] / "skytux"
         for path in source.rglob("*.py"):
             with self.subTest(path=path.name):
                 tree = ast.parse(path.read_text(encoding="utf-8"))

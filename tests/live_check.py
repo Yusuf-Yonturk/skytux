@@ -10,14 +10,14 @@ import subprocess
 import sys
 import time
 
-APP = "kwinpilot-live-check"
+APP = "skytux-live-check"
 WINDOW = """
 import json, sys, gi
 gi.require_version("Gtk", "3.0"); gi.require_version("Gdk", "3.0")
 from gi.repository import Gdk, GLib, Gtk
 GLib.set_prgname(sys.argv[1])
 def say(**event): print(json.dumps(event), flush=True)
-window = Gtk.Window(title="KWinPilot live check"); window.set_default_size(700, 500)
+window = Gtk.Window(title="SkyTux live check"); window.set_default_size(700, 500)
 box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL); window.add(box)
 entry = Gtk.Entry(); entry.connect("changed", lambda e: say(text=e.get_text())); box.pack_start(entry, False, False, 0)
 area = Gtk.DrawingArea(); box.pack_start(area, True, True, 0)
@@ -35,7 +35,7 @@ window.connect("destroy", Gtk.main_quit); window.show_all(); entry.grab_focus();
 def main():
     from PIL import Image
 
-    server = subprocess.Popen([sys.executable, "-B", "-m", "kwinpilot", APP], stdin=subprocess.PIPE,
+    server = subprocess.Popen([sys.executable, "-B", "-m", "skytux", APP], stdin=subprocess.PIPE,
                               stdout=subprocess.PIPE, text=True)
     window = subprocess.Popen([sys.executable, "-c", WINDOW, APP], stdout=subprocess.PIPE, text=True)
     count = 0
