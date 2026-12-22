@@ -536,6 +536,8 @@ class KeyTests(unittest.TestCase):
         self.assertEqual(parse("shift+;"), ("Shift_L", "semicolon"))
         self.assertEqual(parse("super+F12"), ("Super_L", "F12"))
         self.assertEqual(parse("\\"), ("backslash",))
+        self.assertEqual(parse("Ctrl+A"), ("Control_L", "a"))
+        self.assertEqual(parse("pagedown"), ("Page_Down",))
 
     def test_invalid_keys(self):
         for key in ("", "A", "ctrl", "ctrl++a", "ctrl+ctrl+a", "A+ctrl", "F13", "å", None):

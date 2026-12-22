@@ -1,8 +1,8 @@
 # KWinPilot
 
-A computer use tool for Linux desktops running KDE Plasma 6 on Wayland. KWinPilot is a local
-[MCP](https://modelcontextprotocol.io) server: Claude Code (or another MCP client) asks it for a picture of a window, then
-clicks, types, scrolls and presses keys in that window. You see it happen on your own screen.
+An open-source alternative to OpenAI Skydive for Claude Code on Linux. KWinPilot lets Claude see and use the windows on your
+KDE Plasma 6 Wayland desktop. It is a local [MCP](https://modelcontextprotocol.io) server: Claude asks for a picture of a
+window, then clicks, types, scrolls and presses keys in it. You see it happen on your own screen.
 
 ![KWinPilot asking whether the assistant may use a browser, with the risks and four answers](docs/permission.png)
 
@@ -92,10 +92,6 @@ python -B -m unittest discover -s tests -t .   # no desktop needed
 python -B -m tests.live_check                  # uses a window of its own; asks for permission; needs python-cairo
 ```
 
-## Credits
-
-OpenAI's Skydive and openJiuwen's computer-use project gave me the idea. No code is taken from either.
-
 ## License
 
-MIT
+MIT. KWinPilot is an independent project and is not affiliated with Anthropic, OpenAI or KDE.

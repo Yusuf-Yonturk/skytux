@@ -1,32 +1,22 @@
-from string import ascii_lowercase, digits
+"""Turns a key such as "ctrl+shift+t" into the keysym names that KDE's portal understands."""
 
 from .model import Stop
 
-
-_MODIFIERS = {"ctrl": "Control_L", "alt": "Alt_L", "shift": "Shift_L", "super": "Super_L"}
-_KEYS = set(ascii_lowercase + digits) | {
-    "Return", "Tab", "Escape", "BackSpace", "Delete", "space", "Left", "Right", "Up", "Down",
-    "Home", "End", "Page_Up", "Page_Down", *(f"F{i}" for i in range(1, 13)),
-}
-_PUNCTUATION = {
-    "-": "minus", "=": "equal", "[": "bracketleft", "]": "bracketright", "\\": "backslash",
-    ";": "semicolon", "'": "apostrophe", ",": "comma", ".": "period", "/": "slash", "`": "grave",
-}
-_NAMES = {
-    "Enter": "Return", "Esc": "Escape", "Backspace": "BackSpace", "Del": "Delete", "Space": "space",
-    "PageUp": "Page_Up", "PageDown": "Page_Down",
-}
-_HELP = ("Invalid key combination. Use letters, digits, Return, Tab, Escape, BackSpace, Delete, space, Left, Right, "
-         "Up, Down, Home, End, Page_Up, Page_Down or F1 to F11, after ctrl+, alt+ or shift+ if needed.")
+_HOLD = {"ctrl": "Control_L", "shift": "Shift_L", "alt": "Alt_L", "super": "Super_L"}
+_NAMED = "Return Escape Tab BackSpace Delete space Home End Page_Up Page_Down Left Right Up Down".split()
+_SYMBOLS = dict(zip("`-=[]\\;',./", "grave minus equal bracketleft bracketright backslash semicolon apostrophe "
+                                     "comma period slash".split()))
+_PRESS = {name.lower(): name for name in _NAMED + [f"F{n}" for n in range(1, 13)]}
+_PRESS |= {name.replace("_", ""): keysym for name, keysym in _PRESS.items()}
+_PRESS |= {c: c for c in "abcdefghijklmnopqrstuvwxyz0123456789"} | _SYMBOLS
+_PRESS |= {"enter": "Return", "esc": "Escape", "del": "Delete"}
 
 
 def parse(key):
-    if not isinstance(key, str):
-        raise Stop(_HELP)
-    *modifiers, base = key.split("+")
-    base = _NAMES.get(base, base)
-    if len(set(modifiers)) != len(modifiers) or any(modifier not in _MODIFIERS for modifier in modifiers):
-        raise Stop(_HELP)
-    if base not in _KEYS and base not in _PUNCTUATION:
-        raise Stop(_HELP)
-    return (*(_MODIFIERS[modifier] for modifier in modifiers), _PUNCTUATION.get(base, base))
+    # "Page_Down" and "ctrl+A" may be written in any case, but a lone "A" would come out as "a".
+    parts = (key if len(key) == 1 else key.lower()).split("+") if isinstance(key, str) else [""]
+    held, last = parts[:-1], parts[-1]
+    if last not in _PRESS or not _HOLD.keys() >= set(held) or len(held) > len(set(held)):
+        raise Stop(f"Invalid key combination. Use one letter, digit, punctuation mark, F1 to F11 or {', '.join(_NAMED)}, "
+                   "with ctrl+, alt+ or shift+ before it if needed.")
+    return tuple(_HOLD[name] for name in held) + (_PRESS[last],)
