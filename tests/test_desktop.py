@@ -1,0 +1,629 @@
+import json
+import os
+import queue
+import stat
+import tempfile
+import threading
+import time
+import unittest
+from collections import deque
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from kwinpilot.camera import Camera
+from kwinpilot.desktop import Desktop
+from kwinpilot.keys import parse
+from kwinpilot.kwin import KWin
+from kwinpilot.model import Job, Rect, Scene, Stop, Window
+from kwinpilot.portal import Portal
+
+
+class Variant:
+    def __init__(self, signature, value):
+        self.signature = signature
+        self.value = value
+
+    def unpack(self):
+        return self.value
+
+
+class Context:
+    current = threading.local()
+
+    def __init__(self):
+        self.events = queue.Queue()
+
+    def push_thread_default(self):
+        self.previous = getattr(self.current, "context", None)
+        self.current.context = self
+
+    def pop_thread_default(self):
+        self.current.context = self.previous
+
+    def iteration(self, block):
+        try:
+            callback = self.events.get(block)
+        except queue.Empty:
+            return False
+        callback()
+        return True
+
+
+class Loop:
+    def __init__(self, context, running):
+        self.context = context
+        self.running = running
+
+    def run(self):
+        self.running = True
+        while self.running:
+            self.context.iteration(True)
+
+    def quit(self):
+        self.running = False
+
+
+class IdleSource:
+    def set_callback(self, callback):
+        self.callback = callback
+
+    def attach(self, context):
+        context.events.put(self.callback)
+
+
+class Invocation:
+    def __init__(self):
+        self.accepted = False
+
+    def return_value(self, value):
+        self.accepted = True
+
+    def return_dbus_error(self, _name, _message):
+        self.accepted = False
+
+
+class BusError(Exception):
+    pass
+
+
+class FakeBus:
+    def __init__(self):
+        self.gio = SimpleNamespace(
+            DBusNodeInfo=SimpleNamespace(new_for_xml=lambda _: SimpleNamespace(interfaces=[None])),
+            DBusSignalFlags=SimpleNamespace(NONE=0),
+            DBusCallFlags=SimpleNamespace(NO_AUTO_START=0),
+            DBusError=SimpleNamespace(get_remote_error=str),
+        )
+        self.glib = SimpleNamespace(
+            Error=BusError, Variant=Variant, MainContext=SimpleNamespace(new=Context),
+            MainLoop=SimpleNamespace(new=Loop), idle_source_new=IdleSource,
+        )
+        self.connection = self
+        self.calls = []
+        self.subscriptions = {}
+        self.denied = False
+        self.reply = True
+        self.checked_replies = []
+        self.closed_event = threading.Event()
+
+    def get_unique_name(self):
+        return ":1.12"
+
+    def owner(self, service, _job):
+        return {"org.kde.KWin": ":1.2", "org.freedesktop.portal.Desktop": ":1.3"}[service]
+
+    def register_object(self, _path, _info, callback, *_):
+        self.registered_context = Context.current.context
+        self.reply_method = callback
+        return 1
+
+    def unregister_object(self, _id):
+        self.reply_method = None
+
+    def signal_subscribe(self, sender, interface, member, path, _arg0, _flags, callback):
+        self.subscriptions[path] = (sender, interface, member, Context.current.context, callback)
+        return path
+
+    def signal_unsubscribe(self, path):
+        del self.subscriptions[path]
+
+    def emit(self, path, params, sender=None):
+        owner, interface, member, context, callback = self.subscriptions[path]
+
+        def dispatch():
+            callback(self, sender or owner, path, interface, member, params, None)
+            if member == "Closed":
+                self.closed_event.set()
+
+        context.events.put(dispatch)
+
+    def call(self, destination, path, interface, method, signature, args, job=None):
+        self.calls.append((destination, path, interface, method, signature, args))
+        if job:
+            job.check()
+        if method == "Get":
+            return (["blur"],)
+        if method == "loadScript":
+            self.script_file, self.script_name = args
+            self.script_mode = stat.S_IMODE(os.stat(self.script_file).st_mode)
+            self.script = Path(self.script_file).read_text()
+            return (7,)
+        if method == "run":
+            nonce = self.script_name.removeprefix("kwinpilot_")
+            attempts = [
+                (":1.91", nonce, "spoof"), (":1.2", "wrong", "spoof"),
+            ]
+            if self.reply:
+                scene = {"windows": [], "active": None, "pointer": [10, 20], "screens": [[0, 0, 9, 9]]}
+                attempts.extend([(":1.2", nonce, json.dumps(scene)), (":1.2", nonce, "replay")])
+
+            def respond():
+                for sender, token, data in attempts:
+                    invocation = Invocation()
+                    self.reply_method(self, sender, path, "", "", Variant("(ss)", (token, data)), invocation)
+                    self.checked_replies.append(invocation.accepted)
+
+            self.registered_context.events.put(respond)
+            return ()
+        if method in ("CreateSession", "SelectDevices", "SelectSources", "Start"):
+            options = args[-1]
+            request = f"/org/freedesktop/portal/desktop/request/1_12/{options['handle_token'].value}"
+            if method == "CreateSession":
+                token = options["session_handle_token"].value
+                self.session_path = f"/org/freedesktop/portal/desktop/session/1_12/{token}"
+            result = {
+                "CreateSession": {"session_handle": self.session_path},
+                "Start": {"streams": [(7, {"position": (-1700, 100), "size": (2048, 1152)})],
+                          "restore_token": "new-token"},
+            }.get(method, {})
+            status = 1 if self.denied and method == "Start" else 0
+            self.emit(request, Variant("(ua{sv})", (status, result)))
+            return (request,)
+        return ()
+
+    def call_with_unix_fd_list_sync(self, owner, path, interface, method, params, *_):
+        self.calls.append((owner, path, interface, method, params.signature, params.value))
+        return Variant("(h)", (0,)), SimpleNamespace(get=lambda handle: 42 + handle)
+
+
+class KWinTests(unittest.TestCase):
+    def test_reply_requires_owner_nonce_and_one_use(self):
+        bus = FakeBus()
+        kwin = KWin(bus)
+        target = 'id";\nthrow "untrusted"'
+        self.assertEqual(kwin._run(Job(), "return target;", target)["pointer"], [10, 20])
+        self.assertIn(f"const target = {json.dumps(target)};", bus.script)
+        self.assertEqual(bus.checked_replies, [False, False, True, False])
+        self.assertEqual(bus.script_mode, 0o600)
+        self.assertFalse(Path(bus.script_file).exists())
+        self.assertIsNone(bus.reply_method)
+        self.assertEqual([call[3] for call in bus.calls], ["loadScript", "run", "unloadScript"])
+        self.assertTrue(all(call[0] == ":1.2" for call in bus.calls))
+        scene = kwin.look(Job())
+        self.assertEqual((scene.pointer, scene.screens, scene.effects), ((10, 20), (Rect(0, 0, 9, 9),), {"blur"}))
+
+    def test_timeout_still_unloads_and_removes_script(self):
+        bus = FakeBus()
+        bus.reply = False
+        with self.assertRaises(Stop):
+            KWin(bus).look(Job(0.05))
+        self.assertEqual(bus.checked_replies, [False, False])
+        self.assertEqual(bus.calls[-1][3], "unloadScript")
+        self.assertFalse(Path(bus.script_file).exists())
+        self.assertIsNone(bus.reply_method)
+
+
+class PortalTests(unittest.TestCase):
+    def setUp(self):
+        state = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, {"XDG_STATE_HOME": state, "KWINPILOT_REMEMBER": "0"}))
+        self.token = Path(state, "kwinpilot", "portal-token")
+        self.bus = FakeBus()
+        self.portal = Portal(self.bus)
+        self.addCleanup(self.portal.close)
+
+    def options(self, method):
+        return next(call[-1][-1] for call in self.bus.calls if call[3] == method)
+
+    def close_signal(self, sender=None):
+        self.bus.closed_event.clear()
+        self.bus.emit(self.bus.session_path, Variant("(a{sv})", ({},)), sender)
+        self.assertTrue(self.bus.closed_event.wait(0.5))
+
+    def test_opt_out_of_persistence_and_logical_stream_offsets(self):
+        self.portal.connect(Job())
+        self.assertEqual(self.options("SelectDevices")["persist_mode"].value, 0)
+        self.assertNotIn("restore_token", self.options("SelectDevices"))
+        self.assertFalse(self.token.parent.exists())
+        self.assertEqual(self.portal.monitor, Rect(-1700, 100, 2048, 1152))
+        physical = (2560, 1440)
+        self.assertEqual(physical[0] / self.portal.monitor.width, 1.25)
+        self.portal.move((-1675, 130), Job())
+        self.assertEqual(self.bus.calls[-1][-2:], ("(oa{sv}udd)", (self.bus.session_path, {}, 7, 25.0, 30.0)))
+        self.assertEqual(self.portal.pipewire_fd(Job()), 42)
+
+    def test_remember_secure_token_and_delete_on_closed(self):
+        del os.environ["KWINPILOT_REMEMBER"]
+        self.token.parent.mkdir(mode=0o700)
+        self.token.write_text("old-token")
+        self.token.chmod(0o600)
+        self.portal.connect(Job())
+        self.assertEqual(self.options("SelectDevices")["persist_mode"].value, 2)
+        self.assertEqual(self.options("SelectDevices")["restore_token"].value, "old-token")
+        self.assertEqual(self.token.read_text(), "new-token")
+        self.assertEqual(stat.S_IMODE(self.token.parent.stat().st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE(self.token.stat().st_mode), 0o600)
+        self.close_signal(":1.99")
+        self.assertTrue(self.portal.usable)
+        self.assertTrue(self.token.exists())
+        self.close_signal()
+        self.assertFalse(self.token.exists())
+        self.assertFalse(self.portal.usable)
+        before = len(self.bus.calls)
+        for event in (
+            lambda: self.portal.connect(Job()), lambda: self.portal.pipewire_fd(Job()),
+            lambda: self.portal.move((0, 0), Job()), lambda: self.portal.button(272, 1, Job()),
+            lambda: self.portal.axis(0, 10, Job()), lambda: self.portal.key(65, 1, Job()),
+        ):
+            with self.assertRaises(Stop):
+                event()
+        self.assertEqual(len(self.bus.calls), before)
+
+    def test_token_symlink_is_replaced_without_following(self):
+        del os.environ["KWINPILOT_REMEMBER"]
+        self.token.parent.mkdir(mode=0o700)
+        outside = self.token.parent.parent / "unchanged"
+        outside.write_text("keep")
+        self.token.symlink_to(outside)
+        self.portal.connect(Job())
+        self.assertNotIn("restore_token", self.options("SelectDevices"))
+        self.assertFalse(self.token.is_symlink())
+        self.assertEqual(self.token.read_text(), "new-token")
+        self.assertEqual(outside.read_text(), "keep")
+
+    def test_session_survives_when_the_answer_cannot_be_stored(self):
+        del os.environ["KWINPILOT_REMEMBER"]
+        self.token.parent.mkdir(mode=0o755)
+        self.token.parent.chmod(0o755)
+        self.portal.connect(Job())
+        self.assertTrue(self.portal.usable)
+        self.assertFalse(self.token.exists())
+
+    def test_answer_is_stored_below_a_linked_home(self):
+        del os.environ["KWINPILOT_REMEMBER"]
+        link = Path(self.enterContext(tempfile.TemporaryDirectory()), "home")
+        link.symlink_to(os.environ["XDG_STATE_HOME"])
+        os.environ["XDG_STATE_HOME"] = str(link)
+        self.portal.connect(Job())
+        self.assertEqual(self.token.read_text(), "new-token")
+
+    def test_keys_come_up_after_a_failed_call(self):
+        self.portal.connect(Job())
+        keys = []
+
+        def call(destination, path, interface, method, signature, args, job=None):
+            if method == "NotifyKeyboardKeysym":
+                keys.append(args[-2:])
+                if len(keys) == 2:
+                    raise BusError("NoReply")
+            return ()
+
+        desktop = Desktop(kwin=SimpleNamespace(look=lambda job: Scene((), None, (0, 0)), locked=lambda job: False),
+                          portal=self.portal, camera=SimpleNamespace(rest=lambda: None))
+        with patch.object(self.bus, "call", side_effect=call):
+            with self.assertRaisesRegex(Stop, "was lost"):
+                desktop.press(Job(), "ctrl+a", lambda *_: None)
+        self.assertEqual([state for _, state in keys], [1, 1, 0, 0])
+        self.assertEqual([code for code, _ in keys], [keys[0][0], keys[1][0], keys[1][0], keys[0][0]])
+
+    def test_lost_portal_service_makes_the_session_unusable(self):
+        self.portal.connect(Job())
+        with patch.object(self.bus, "call", side_effect=BusError("ServiceUnknown")):
+            with self.assertRaisesRegex(Stop, "was lost"):
+                self.portal.move((-1675, 130), Job())
+        self.assertFalse(self.portal.usable)
+
+    def test_denial_closes_candidate_session(self):
+        self.bus.denied = True
+        with self.assertRaisesRegex(Stop, "declined or cancelled"):
+            self.portal.connect(Job())
+        self.assertIsNone(self.portal.session)
+        self.assertEqual(self.bus.calls[-1][3], "Close")
+        self.assertFalse(self.bus.subscriptions)
+        self.assertTrue(self.portal.usable)
+
+
+class FakeDesktopBackend:
+    def __init__(self):
+        self.usable = True
+        self.monitor = Rect(-1700, 100, 2048, 1152)
+        self.pointer = (15, 150)
+        self.events = []
+        self.screens = (self.monitor,)
+        self.after_event = lambda event: None
+
+    def look(self, job):
+        job.check()
+        return Scene((), None, self.pointer, self.screens)
+
+    def connect(self, job):
+        job.check()
+
+    def move(self, point, job):
+        self.pointer = point
+        self.record("move", point)
+
+    def button(self, button, state, job):
+        self.record("button", button, state)
+
+    def axis(self, axis, steps, job):
+        self.record("axis", axis, steps)
+
+    def key(self, code, state, job):
+        self.record("key", code, state)
+
+    def record(self, *event):
+        self.events.append(event)
+        self.after_event(event)
+
+
+class DesktopTests(unittest.TestCase):
+    def setUp(self):
+        self.backend = FakeDesktopBackend()
+        self.desktop = Desktop(kwin=self.backend, portal=self.backend)
+        self.desktop._gdk = lambda: SimpleNamespace(keyval_from_name=lambda name: name, unicode_to_keyval=chr)
+        self.start = (20, 160)
+        self.end = (260, 400)
+        self.guards = []
+
+    def guard(self, scene, phase):
+        self.guards.append((scene.pointer, phase))
+
+    def move_user(self):
+        self.backend.pointer = (300, 500)
+
+    def test_mouse_moved_after_motion_prevents_click(self):
+        self.backend.after_event = lambda event: self.move_user() if event[0] == "move" else None
+        with self.assertRaisesRegex(Stop, "The user moved the mouse."):
+            self.desktop.click(Job(), self.start, "left", 1, self.guard)
+        self.assertEqual(self.backend.events, [("move", self.start)])
+
+    def test_mouse_moved_after_first_click_prevents_second_press(self):
+        self.backend.after_event = lambda event: self.move_user() if event == ("button", 272, 0) else None
+        with self.assertRaisesRegex(Stop, "The user moved the mouse."):
+            self.desktop.click(Job(), self.start, "left", 2, self.guard)
+        self.assertEqual(self.backend.events, [("move", self.start), ("button", 272, 1), ("button", 272, 0)])
+
+    def test_guard_rejection_before_any_initial_event(self):
+        def deny(_scene, _phase):
+            raise Stop("Denied.")
+
+        for do in (
+            lambda: self.desktop.click(Job(), self.start, "left", 1, deny),
+            lambda: self.desktop.drag(Job(), self.start, self.end, deny),
+            lambda: self.desktop.scroll(Job(), self.start, "up", 1, deny),
+            lambda: self.desktop.type(Job(), "a", deny),
+            lambda: self.desktop.press(Job(), "ctrl+a", deny),
+        ):
+            with self.assertRaisesRegex(Stop, "Denied."):
+                do()
+        self.assertEqual(self.backend.events, [])
+
+    def test_drag_checks_intermediate_and_end_point_and_releases(self):
+        for moved_at in ((80, 220), self.end):
+            with self.subTest(point=moved_at):
+                self.backend.events.clear()
+                self.guards.clear()
+                def disturb(event):
+                    if event == ("move", moved_at):
+                        self.move_user()
+
+                self.backend.after_event = disturb
+                with self.assertRaisesRegex(Stop, "The user moved the mouse."):
+                    self.desktop.drag(Job(), self.start, self.end, self.guard)
+                self.assertEqual(self.backend.events[-2:], [("move", moved_at), ("button", 272, 0)])
+                self.assertNotIn(((300, 500), "during"), self.guards)
+                self.assertTrue(self.desktop.usable)
+
+    def test_drag_has_24_steps_checked_before_release(self):
+        self.desktop.drag(Job(), self.start, self.end, self.guard)
+        moves = [event[1] for event in self.backend.events if event[0] == "move"]
+        self.assertEqual(len(moves), 25)
+        self.assertEqual(moves[0], self.start)
+        self.assertEqual(moves[-1], self.end)
+        self.assertEqual(self.guards[-1], (self.end, "during"))
+
+    def test_scroll_notches(self):
+        self.desktop.scroll(Job(), self.start, "up", 3, self.guard)
+        self.assertEqual(self.backend.events, [("move", self.start), ("axis", 0, -30)])
+        self.assertEqual([phase for _, phase in self.guards], ["before", "during"])
+
+    def test_typing_stops_mid_text_and_releases_held_character(self):
+        def guard(scene, phase):
+            self.guard(scene, phase)
+            if len(self.guards) == 3:
+                raise Stop("Focus changed.")
+
+        with self.assertRaisesRegex(Stop, "Focus changed."):
+            self.desktop.type(Job(), "aşc", guard)
+        self.assertEqual(self.backend.events, [
+            ("key", "a", 1), ("key", "a", 0), ("key", "ş", 1), ("key", "ş", 0),
+        ])
+        self.assertEqual([phase for _, phase in self.guards], ["before", "during", "during"])
+
+    def test_key_that_closes_the_window_is_not_an_error(self):
+        def guard(scene, phase):
+            if ("key", "w", 1) in self.backend.events:
+                raise Stop("The target window closed.")
+
+        self.desktop.press(Job(), "ctrl+w", guard)
+        self.assertEqual(self.backend.events[-2:], [("key", "w", 0), ("key", "Control_L", 0)])
+        self.assertTrue(self.desktop.usable)
+
+    def test_typing_maps_newline_and_tab(self):
+        self.desktop.type(Job(), "\n\t", self.guard)
+        self.assertEqual(self.backend.events, [
+            ("key", "Return", 1), ("key", "Return", 0), ("key", "Tab", 1), ("key", "Tab", 0),
+        ])
+
+    def test_keys_released_in_reverse_order_on_cancellation(self):
+        job = Job()
+        self.backend.after_event = lambda event: job.cancelled.set() if event == ("key", "a", 1) else None
+        with self.assertRaisesRegex(Stop, "Cancelled."):
+            self.desktop.press(job, "ctrl+shift+a", self.guard)
+        self.assertEqual(self.backend.events, [
+            ("key", "Control_L", 1), ("key", "Shift_L", 1), ("key", "a", 1),
+            ("key", "a", 0), ("key", "Shift_L", 0), ("key", "Control_L", 0),
+        ])
+        self.assertTrue(self.desktop.usable)
+
+    def test_failed_release_invalidates_desktop(self):
+        def fail(event):
+            if event[2] == 0:
+                raise Stop("Release failed.")
+
+        self.backend.after_event = fail
+        with self.assertRaisesRegex(Stop, "Release failed."):
+            self.desktop.press(Job(), "a", self.guard)
+        self.assertFalse(self.desktop.usable)
+        with self.assertRaises(Stop):
+            self.desktop.look(Job())
+
+    def test_failed_button_release_invalidates_desktop(self):
+        def fail(event):
+            if event == ("button", 272, 0):
+                raise Stop("Release failed.")
+
+        self.backend.after_event = fail
+        with self.assertRaisesRegex(Stop, "Release failed."):
+            self.desktop.click(Job(), self.start, "left", 1, self.guard)
+        self.assertEqual(self.backend.events.count(("button", 272, 0)), 2)
+        self.assertFalse(self.desktop.usable)
+
+    def test_changed_monitor_layout_ends_the_session(self):
+        self.desktop.connect(Job())
+        self.desktop.look(Job())
+        self.backend.screens = (Rect(0, 0, 1706, 960),)
+        with self.assertRaisesRegex(Stop, "layout changed"):
+            self.desktop.click(Job(), self.start, "left", 1, self.guard)
+        self.assertEqual(self.backend.events, [])
+        self.assertFalse(self.desktop.usable)
+
+    def test_show_accepts_focus_on_the_windows_own_dialog(self):
+        window = Window("w", "app", "", 10, self.backend.monitor, True)
+        dialog = Window("d", "chooser", "", 11, self.backend.monitor, True, parent="w")
+        with (patch.object(self.backend, "activate", create=True),
+              patch.object(self.backend, "look", return_value=Scene((window, dialog), "d", (0, 0)))):
+            self.desktop.show(Job(), "w")
+
+    def test_show_waits_for_visible_and_active(self):
+        window = Window("w", "app", "", 10, self.backend.monitor, True)
+        hidden = Window("w", "app", "", 10, self.backend.monitor, False)
+        scenes = iter((
+            Scene((hidden,), "w", (0, 0)), Scene((window,), None, (0, 0)), Scene((window,), "w", (0, 0)),
+        ))
+        with patch.object(self.backend, "activate", create=True) as activate:
+            with patch.object(self.backend, "look", side_effect=lambda job: next(scenes)) as look:
+                self.desktop.show(Job(), "w")
+        self.assertEqual(activate.call_args.args[1], "w")
+        self.assertEqual(look.call_count, 3)
+
+
+class KeyTests(unittest.TestCase):
+    def test_named_keysyms_and_punctuation(self):
+        self.assertEqual(parse("ctrl+alt+Page_Up"), ("Control_L", "Alt_L", "Page_Up"))
+        self.assertEqual(parse("shift+;"), ("Shift_L", "semicolon"))
+        self.assertEqual(parse("super+F12"), ("Super_L", "F12"))
+        self.assertEqual(parse("\\"), ("backslash",))
+
+    def test_invalid_keys(self):
+        for key in ("", "A", "ctrl", "ctrl++a", "ctrl+ctrl+a", "A+ctrl", "F13", "å", None):
+            with self.subTest(key=key), self.assertRaises(Stop):
+                parse(key)
+
+
+class FakeSink:
+    def __init__(self, first):
+        self.queued = deque([first])
+        self.scheduled = None
+
+    def emit(self, signal, timeout):
+        if signal != "try-pull-sample":
+            raise AssertionError(signal)
+        if self.queued:
+            return self.queued.popleft()
+        seconds = timeout / 1_000_000_000
+        if self.scheduled is not None:
+            arrival, sample = self.scheduled
+            wait = max(0, arrival - time.monotonic())
+            if wait <= seconds:
+                time.sleep(wait)
+                self.scheduled = None
+                return sample
+        time.sleep(seconds)
+        return None
+
+
+class FakeCamera(Camera):
+    def __init__(self):
+        super().__init__(None)
+        self._gst = SimpleNamespace(SECOND=1_000_000_000, State=SimpleNamespace(NULL="null"))
+        self.opens = 0
+        self.closed = []
+
+    def _start(self, _job):
+        self.opens += 1
+        self._pipeline = SimpleNamespace(set_state=self.closed.append)
+        self._sink = FakeSink(f"first {self.opens}")
+
+    def _rgb(self, sample):
+        return sample
+
+
+class CameraTests(unittest.TestCase):
+    def setUp(self):
+        self.camera = FakeCamera()
+        self.addCleanup(self.camera.rest)
+
+    def test_static_screen_returns_last_frame_promptly(self):
+        self.assertEqual(self.camera.picture(Job()), "first 1")
+        start = time.monotonic()
+        self.assertEqual(self.camera.picture(Job()), "first 1")
+        self.assertLess(time.monotonic() - start, 0.35)
+
+    def test_old_queued_frame_is_drained_before_fresh_wait(self):
+        self.camera.picture(Job())
+        self.camera._sink.queued.append("old")
+        self.camera._sink.scheduled = time.monotonic() + 0.06, "fresh"
+        self.assertEqual(self.camera.picture(Job()), "fresh")
+        self.camera._sink.queued.append("fallback")
+        start = time.monotonic()
+        self.assertEqual(self.camera.picture(Job()), "fallback")
+        self.assertGreaterEqual(time.monotonic() - start, 0.19)
+
+    def test_rest_reopens_video(self):
+        self.assertEqual(self.camera.picture(Job()), "first 1")
+        self.camera.rest()
+        self.camera.rest()
+        self.assertEqual(self.camera.closed, ["null"])
+        self.assertEqual(self.camera.picture(Job()), "first 2")
+
+    def test_rgb_conversion_honors_stride_and_offset(self):
+        camera = Camera(None)
+        info = SimpleNamespace(width=2, height=2, finfo=SimpleNamespace(name="BGRA"))
+        camera._video = SimpleNamespace(
+            VideoInfo=SimpleNamespace(new_from_caps=lambda _: info),
+            buffer_get_video_meta=lambda _: SimpleNamespace(offset=[2], stride=[12]),
+        )
+        camera._gst = SimpleNamespace(MapFlags=SimpleNamespace(READ=1))
+        raw = bytes([9, 9, 0, 0, 255, 0, 0, 255, 0, 0, 9, 9, 9, 9, 255, 0, 0, 0, 1, 2, 3, 0])
+        unmapped = []
+        buffer = SimpleNamespace(map=lambda _: (True, SimpleNamespace(data=raw)), unmap=unmapped.append)
+        sample = SimpleNamespace(get_buffer=lambda: buffer, get_caps=lambda: None)
+        image = camera._rgb(sample)
+        self.assertEqual(image.mode, "RGB")
+        self.assertEqual(image.size, (2, 2))
+        self.assertEqual([image.getpixel(point) for point in ((0, 0), (1, 0), (0, 1), (1, 1))],
+                         [(255, 0, 0), (0, 255, 0), (0, 0, 255), (3, 2, 1)])
+        self.assertEqual(len(unmapped), 1)

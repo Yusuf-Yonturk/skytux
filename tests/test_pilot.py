@@ -1,0 +1,922 @@
+import ast
+import base64
+import io
+import json
+import os
+import queue
+import tempfile
+import threading
+import unittest
+from dataclasses import replace
+from pathlib import Path
+from unittest.mock import patch
+
+from PIL import Image
+
+from kwinpilot import __main__, consent
+from kwinpilot.mcp import Server, session_lock
+from kwinpilot.model import Rect, Scene, Stop, Window
+from kwinpilot.pilot import Pilot
+from kwinpilot.policy import Policy, read_shortcuts, tier
+from kwinpilot.view import render, same_sample, stability_sample
+
+MONITOR = Rect(0, 0, 100, 80)
+TARGET = Window("one", "Editor", "Allowed title", 10, Rect(0, 0, 80, 60), True)
+OTHER = Window("two", "Other", "Private title", 20, Rect(30, 20, 10, 10), True)
+
+
+def scene(*windows, active=TARGET.id, pointer=(5, 5)):
+    return Scene(windows, active, pointer)
+
+
+def rule(*apps):
+    return Policy(("editor", *apps), set())
+
+
+class PolicyTests(unittest.TestCase):
+    def test_exact_allowlist_and_pid(self):
+        policy = rule()
+        self.assertTrue(policy.allows(TARGET))
+        for window in (replace(TARGET, app="Editor Extra"), replace(TARGET, pid=0),
+                       replace(TARGET, pid=-1), None):
+            self.assertFalse(policy.allows(window))
+
+    def test_blocklist_takes_priority(self):
+        names = (
+            "konsole yakuake kitty alacritty foot wezterm ghostty xterm rxvt ptyxis terminal terminator "
+            "tilix blackbox gnome.console kgx st cosmicterm warp tabby keepass bitwarden 1password "
+            "enpass lastpass kwallet seahorse secrets askpass pinentry gcr polkit xdg-desktop-portal "
+            "kscreenlocker kdesu ksmserver kcmshell systemsettings kded krunner plasmashell anthropic claude"
+        ).split() + ["Proton Pass", "org.kde.kWalletD6", "org.keepassxc.KeePassXC",
+                     "org.gnupg.pinentry-qt", "org.ANTHROPIC.claude"]
+        policy = rule(*names, "Stellar", "Footage")
+        for name in names:
+            with self.subTest(name=name):
+                self.assertEqual(policy.allows(replace(TARGET, app=name)), tier(name) != "never")
+        for name in ("Stellar", "Footage"):
+            self.assertTrue(policy.allows(replace(TARGET, app=name)))
+        self.assertFalse(any(rule("*").allows(replace(TARGET, app=name)) for name in names if tier(name) == "never"))
+
+    def test_tiers(self):
+        for kind, names in {
+            "plain": ("brave-browser", "org.kde.okular", "org.kde.kwrite", "Footage", "vlc"),
+            "risky": ("org.kde.konsole", "Alacritty", "org.wezfurlong.wezterm", "com.system76.CosmicTerm",
+                     "code-oss", "qterminal", "cool-retro-term", "org.gnome.Builder", "org.kde.dolphin", "org.kde.kate", "Antigravity IDE", "systemsettings", "org.kde.krunner", "xterm", "gnome-terminal-server"),
+            "never": ("plasmashell", "kwalletd6", "org.kde.ksecretd", "org.kde.secretprompter", "ksshaskpass", "QtPass", "org.keepassxc.KeePassXC", "com.anthropic.Claude", "kwinpilot",
+                      "org.freedesktop.impl.portal.desktop.kde", "xdg-desktop-portal-gnome", "Proton Pass", "", " "),
+        }.items():
+            for name in names:
+                with self.subTest(name=name):
+                    self.assertEqual(tier(name), kind)
+
+    def test_belongs(self):
+        popup = replace(OTHER, pid=10, popup=True)
+        parent = replace(TARGET, id="parent", parent=TARGET.id)
+        dialog = replace(TARGET, id="dialog", parent=parent.id)
+        unrelated = replace(TARGET, id="unrelated")
+        blocked = replace(popup, id="blocked", app="pinentry")
+        foreign = replace(dialog, id="foreign", pid=20)
+        cycle = replace(dialog, id="cycle", parent="cycle")
+        context = scene(TARGET, popup, parent, dialog, unrelated, blocked, foreign, cycle)
+        policy = rule()
+        for window in (TARGET, popup, parent, dialog):
+            self.assertTrue(policy.belongs(window, TARGET, context))
+        for window in (None, unrelated, blocked, foreign, cycle, replace(dialog, app="Other")):
+            self.assertFalse(policy.belongs(window, TARGET, context))
+
+    def test_step_fields_types_and_bounds(self):
+        click = {"do": "click", "x": 3, "y": 5}
+        good = [
+            click, {**click, "button": "right", "count": 3},
+            {"do": "drag", "x": 0, "y": 0, "to_x": 7, "to_y": 8},
+            {"do": "scroll", "x": 0, "y": 1, "direction": "left", "notches": 50},
+            {"do": "type", "text": "a" * 2000},
+            {"do": "type", "text": "a\u00a0👩\u200d💻"},
+            {"do": "wait", "ms": 0}, {"do": "wait", "ms": 10000},
+            {"do": "wait_stable", "ms": 200}, {"do": "wait_stable", "ms": 15000},
+        ]
+        policy = rule()
+        policy.check_steps(good)
+        policy.check_steps([click] * 30)
+        for invalid in ([], [click] * 31, (click,), {}, [None], [{"do": []}]):
+            with self.subTest(invalid=invalid), self.assertRaises(Stop):
+                policy.check_steps(invalid)
+        bad = [
+            {"do": "open"}, {"do": "click", "x": 2}, {**click, "z": 2},
+            {**click, "x": True}, {**click, "y": 1.25}, {**click, "x": -1},
+            {**click, "count": True}, {**click, "count": 0}, {**click, "count": 4},
+            {**click, "button": "back"}, {**good[2], "to_x": -1},
+            {**good[3], "direction": "diagonal"}, {**good[3], "notches": 51}, {**good[3], "notches": 0},
+            *({"do": "type", "text": value} for value in
+              ("", False, "\n", "\x1f", "\x7f", "\u009f", "\ud800", "\u202e", "a" * 2001)),
+            {"do": "wait", "ms": -1}, {"do": "wait", "ms": 10001}, {"do": "wait", "ms": True},
+            {"do": "wait_stable", "ms": 199}, {"do": "wait_stable", "ms": 15001},
+        ]
+        for invalid in bad:
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(Stop, "Invalid step 2"):
+                policy.check_steps([click, invalid])
+
+    def test_keys_and_global_shortcuts(self):
+        with (tempfile.TemporaryDirectory(dir=".") as config,
+              patch.dict(os.environ, {"XDG_CONFIG_HOME": config})):
+            Path(config, "kglobalshortcutsrc").write_text(
+                "[kwin]\nOne=Ctrl+F9\\tMeta+F9,none,Description\nBroken=Ctrl+q\n"
+                "Two=Shift+Esc\\tCtrl+PgUp\\tShift+PgDown\\tShift+Del\\tShift+Enter,Ctrl+b,Description\n"
+                "Three=Alt+Left\\tBad+q\\tCtrl+Shift+a,none,Description\n", encoding="utf-8"
+            )
+            shortcuts = read_shortcuts()
+        self.assertIn((frozenset({"super"}), "f9"), shortcuts)
+        for key in ("super+a", "ctrl+F2", "alt+F3", "F12", "shift+F12", "alt+a", "alt+Up",
+                    "ctrl+alt+Right", "ctrl+Escape", "ctrl+Tab", "ctrl+`", "ctrl+space",
+                    "shift+Escape", "ctrl+Page_Up", "shift+Page_Down", "shift+Delete", "shift+Return",
+                    "alt+Left", "shift+ctrl+a", "not-a-key", "", "\ud800", False):
+            with self.subTest(key=key), self.assertRaises(Stop):
+                Policy(["editor"], shortcuts).check_steps([{"do": "key", "key": key}])
+        for key in ("ctrl+q", "ctrl+b", "alt+Right", "F2", "ctrl+a", "shift+Left"):
+            Policy(["editor"], shortcuts).check_steps([{"do": "key", "key": key}])
+        rule().check_steps([{"do": "key", "key": "alt+Left"}])
+
+
+class ViewTests(unittest.TestCase):
+    def render(self, before, after=None, target=None):
+        source = Image.new("RGB", (100, 80), "white")
+        return render(source, MONITOR, before, after or before, rule(), target, "a")
+
+    def test_stack_opacity_shell_and_target(self):
+        shell = replace(OTHER, id="shell", app="org.kde.plasmashell", frame=MONITOR)
+        translucent = replace(TARGET, opacity=0.8)
+        data = scene(shell, OTHER, translucent)
+        _, image, _ = self.render(data)
+        self.assertEqual(image.getpixel((0, 0)), (255, 255, 255))
+        self.assertEqual(image.getpixel((35, 25)), (0, 0, 0))
+        self.assertEqual(image.getpixel((90, 70)), (0, 0, 0))
+        _, opaque, _ = self.render(scene(shell, OTHER, TARGET))
+        self.assertEqual(opaque.getpixel((35, 25)), (255, 255, 255))
+        _, covered, _ = self.render(scene(TARGET, OTHER))
+        self.assertEqual(covered.getpixel((35, 25)), (0, 0, 0))
+        editor = replace(OTHER, app="Editor")
+        popup = replace(OTHER, id="popup", popup=True, pid=TARGET.pid, frame=Rect(52, 12, 10, 10))
+        _, focused, _ = self.render(scene(TARGET, editor, popup), target=TARGET)
+        self.assertEqual(focused.size, (80, 60))
+        self.assertEqual(focused.getpixel((35, 25)), (0, 0, 0))
+        self.assertEqual(focused.getpixel((55, 15)), (255, 255, 255))
+
+    def test_moving_denied_window_masks_swept_rectangle(self):
+        end = replace(OTHER, frame=Rect(60, 40, 10, 10))
+        _, image, _ = self.render(scene(TARGET, OTHER), scene(TARGET, end), TARGET)
+        for point in ((35, 25), (48, 35), (60, 20), (69, 49)):
+            self.assertEqual(image.getpixel(point), (0, 0, 0))
+        self.assertEqual(image.getpixel((70, 49)), (255, 255, 255))
+        _, after, _ = self.render(scene(TARGET, OTHER), scene(TARGET), TARGET)
+        self.assertEqual(after.getpixel((35, 25)), (0, 0, 0))
+
+    def test_coordinate_round_trip_scaled_shifted_crop(self):
+        monitor = Rect(-150, 73, 1720, 87)
+        target = replace(TARGET, frame=Rect(-109, 78, 1647, 63))
+        for scale in (1, 1.25, 1.5):
+            with self.subTest(scale=scale):
+                size = (round(monitor.width * scale), round(monitor.height * scale))
+                data = scene(target)
+                source = Image.new("RGB", size, "white")
+                shot, image, mask = render(source, monitor, data, data, rule(), target, "a")
+                self.assertEqual(image.width, 1600)
+                self.assertEqual(mask.getextrema(), (255, 255))
+                for x, y in ((0, 0), (3, 5), (397, 19), (image.width - 1, image.height - 1)):
+                    point = shot.logical(x, y)
+                    self.assertTrue(target.frame.contains(point))
+                    self.assertEqual(shot.pixel(point), (x, y))
+                for point in ((-1, 0), (image.width, 0), (0, image.height)):
+                    with self.assertRaises(Stop):
+                        shot.logical(*point)
+        tiny = replace(TARGET, frame=Rect(9, 13, 1, 1))
+        shot, small, _ = self.render(scene(tiny), target=tiny)
+        self.assertEqual(small.size, (1, 1))
+        self.assertTrue(tiny.frame.contains(shot.logical(0, 0)))
+
+    def test_reduction_keeps_partially_masked_pixels_black(self):
+        monitor = Rect(0, 0, 3200, 20)
+        target = replace(TARGET, frame=monitor)
+        blocked = replace(OTHER, frame=Rect(101, 6, 1, 1))
+        data = scene(target, blocked)
+        source = Image.new("RGB", (3200, 20), "white")
+        _, image, _ = render(source, monitor, data, data, rule(), target, "a")
+        self.assertEqual(image.getpixel((50, 3)), (0, 0, 0))
+        self.assertEqual(image.getpixel((51, 3)), (255, 255, 255))
+
+    def test_stability_threshold_ignores_mask_only(self):
+        size = (160, 100)
+        original = Image.new("L", size)
+        mask = Image.new("L", size, 255)
+        changed = original.copy()
+        changed.paste(13, (0, 0, 79, 1))
+        baseline = stability_sample(original, mask)
+        self.assertTrue(same_sample(baseline, stability_sample(changed, mask)))
+        changed.putpixel((79, 0), 13)
+        self.assertFalse(same_sample(baseline, stability_sample(changed, mask)))
+        changed.paste(12, (0, 0, 160, 1))
+        self.assertTrue(same_sample(baseline, stability_sample(changed, mask)))
+        changed.paste(255, (0, 0, 160, 1))
+        mask.paste(0, (0, 0, 160, 1))
+        self.assertTrue(same_sample(baseline, stability_sample(changed, mask)))
+
+
+class Clock:
+    def __init__(self):
+        self.now = 0.0
+        self.on_sleep = None
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+        if self.on_sleep is not None:
+            self.on_sleep(seconds)
+
+    def check(self):
+        pass
+
+
+class Desktop:
+    monitor = MONITOR
+
+    def __init__(self):
+        self.windows = (TARGET,)
+        self.active = TARGET.id
+        self.pointer = (5, 5)
+        self.is_locked = False
+        self.usable = True
+        self.trace = []
+        self.picture_hook = None
+        self.during_hook = None
+        self.effects = frozenset()
+
+    def look(self, job):
+        job.check()
+        return replace(scene(*self.windows, active=self.active, pointer=self.pointer), effects=self.effects)
+
+    def connect(self, job):
+        self.trace.append("connect")
+
+    def show(self, job, window_id):
+        self.trace.append("show")
+        self.windows = tuple(replace(w, shown=True) if w.id == window_id else w for w in self.windows)
+        self.active = window_id
+
+    def picture(self, job):
+        self.trace.append("picture")
+        shade = self.picture_hook() if self.picture_hook else 230
+        return Image.new("RGB", (100, 80), (shade,) * 3)
+
+    def locked(self, job):
+        return self.is_locked
+
+    def rest(self):
+        self.trace.append("rest")
+
+    def close(self):
+        self.trace.append("close")
+
+    def _event(self, job, guard, name, details, point=None):
+        guard(self.look(job), "before")
+        self.trace.append((name, details))
+        if point is not None:
+            self.pointer = point
+        if self.during_hook:
+            self.during_hook()
+        guard(self.look(job), "during")
+
+    def click(self, job, point, button, count, guard):
+        self._event(job, guard, "click", (button, count), point)
+
+    def drag(self, job, start, end, guard):
+        self._event(job, guard, "drag", (start, end), end)
+
+    def scroll(self, job, point, direction, notches, guard):
+        self._event(job, guard, "scroll", (direction, notches), point)
+
+    def type(self, job, text, guard):
+        self._event(job, guard, "type", text)
+
+    def press(self, job, key, guard):
+        self._event(job, guard, "key", key)
+
+
+class Consent:
+    """Stands in for the user and for the file of earlier answers."""
+
+    def __init__(self):
+        self.answer = None
+        self.asked = []
+        self.stored = set()
+
+    def ask(self, job, window, kind, steps):
+        self.asked.append((window.app, kind, steps))
+        return self.answer
+
+    def load(self):
+        return set(self.stored)
+
+    def remember(self, app):
+        self.stored.add(app.casefold())
+
+
+class PilotTests(unittest.TestCase):
+    def setUp(self):
+        self.consent = Consent()
+        self.clock = Clock()
+        self.desktop = Desktop()
+        self.pilot = Pilot(self.desktop, rule(), self.consent)
+        timer = patch("kwinpilot.pilot.time", self.clock)
+        timer.start()
+        self.addCleanup(timer.stop)
+
+    def shot(self, window=TARGET.id):
+        content = self.pilot.screenshot(self.clock, window)
+        self.assertEqual(content[1]["mimeType"], "image/png")
+        return json.loads(content[0]["text"])["image"]
+
+    def test_windows_only_reveals_allowed_titles(self):
+        self.desktop.windows = (TARGET, OTHER, replace(OTHER, id="shell", app="plasmashell"),
+                                replace(OTHER, id="popup", popup=True))
+        result = json.loads(self.pilot.windows(self.clock)[0]["text"])
+        self.assertEqual([row["id"] for row in result], ["one", "two"])
+        self.assertEqual(result[0]["title"], "Allowed title")
+        self.assertEqual([row["permission"] for row in result], ["granted", "ask"])
+        self.assertNotIn("title", result[1])
+
+    def test_new_application_is_asked_about_once_and_remembered(self):
+        self.desktop.windows = (OTHER,)
+        self.desktop.active = OTHER.id
+        self.consent.answer = "app"
+        self.shot(OTHER.id)
+        image = self.shot(OTHER.id)
+        self.pilot.act(self.clock, image, [{"do": "type", "text": "a"}])
+        self.assertEqual(self.consent.asked, [("Other", "plain", None)])
+        self.assertEqual(self.consent.stored, {"other"})
+        later = Pilot(self.desktop, rule(), self.consent)
+        later.screenshot(self.clock, OTHER.id)
+        self.assertEqual(len(self.consent.asked), 1)
+
+    def test_refusal_shows_nothing_and_is_not_repeated_at_once(self):
+        self.desktop.windows = (OTHER,)
+        for asked in (1, 1):
+            with self.assertRaises(Stop):
+                self.shot(OTHER.id)
+            self.assertEqual(len(self.consent.asked), asked)
+        self.clock.sleep(61)
+        with self.assertRaises(Stop):
+            self.shot(OTHER.id)
+        self.assertEqual(len(self.consent.asked), 2)
+        self.assertEqual((self.desktop.trace, self.consent.stored), ([], set()))
+
+    def test_this_time_covers_one_call(self):
+        terminal = replace(OTHER, app="org.kde.konsole")
+        self.desktop.windows = (terminal,)
+        self.desktop.active = terminal.id
+        self.consent.answer = "now"
+        image = self.shot(terminal.id)
+        steps = [{"do": "type", "text": "ls"}]
+        self.pilot.act(self.clock, image, steps)
+        self.assertEqual(self.consent.asked, [("org.kde.konsole", "risky", None), ("org.kde.konsole", "risky", steps)])
+        self.assertFalse(self.pilot.policy.allows(terminal))
+        self.assertEqual(self.consent.stored, set())
+        self.consent.answer = None
+        typed = self.desktop.trace.count(("type", "ls"))
+        with self.assertRaises(Stop):
+            self.pilot.act(self.clock, image, steps)
+        self.assertEqual(self.desktop.trace.count(("type", "ls")), typed)
+
+    def test_this_time_does_not_cover_another_window(self):
+        terminal = replace(OTHER, app="konsole")
+        second = replace(terminal, id="three")
+        with self.pilot._permission(self.clock, TARGET):
+            self.assertFalse(self.pilot.policy.allows(terminal))
+        self.consent.answer = "now"
+        with self.pilot._permission(self.clock, terminal):
+            self.assertTrue(self.pilot.policy.allows(terminal))
+            self.assertFalse(self.pilot.policy.allows(second))
+
+    def test_always_covers_a_terminal_and_only_it(self):
+        self.consent.answer = "app"
+        terminal = replace(OTHER, app="konsole")
+        for _ in range(2):
+            with self.pilot._permission(self.clock, terminal):
+                pass
+        self.assertEqual((len(self.consent.asked), self.consent.stored), (1, {"konsole"}))
+        self.assertFalse(self.pilot.policy.allows(OTHER))
+
+    def test_all_applications_leaves_out_what_is_off_limits(self):
+        self.consent.answer = "all"
+        with self.pilot._permission(self.clock, OTHER):
+            pass
+        self.assertEqual(self.consent.stored, {"*"})
+        self.assertTrue(self.pilot.policy.allows(replace(OTHER, app="konsole")))
+        for app in ("org.keepassxc.KeePassXC", "claude", "kwinpilot", "org.freedesktop.impl.portal.desktop.kde"):
+            with self.subTest(app=app), self.assertRaisesRegex(Stop, "off limits"):
+                with self.pilot._permission(self.clock, replace(OTHER, app=app)):
+                    self.fail("allowed")
+        self.assertEqual(len(self.consent.asked), 1)
+
+    def test_off_limits_application_is_never_asked_about(self):
+        self.consent.answer = "app"
+        for app in ("org.kde.kwalletd6", "claude", "com.anthropic.Claude", "kwinpilot", "KeePassXC", ""):
+            self.desktop.windows = (replace(OTHER, app=app),)
+            with self.subTest(app=app), self.assertRaisesRegex(Stop, "off limits"):
+                self.shot(OTHER.id)
+        self.assertEqual(self.consent.asked, [])
+
+    def test_first_picture_waits_for_the_portal_dialog(self):
+        dialog = replace(OTHER, app="org.freedesktop.impl.portal.desktop.kde")
+        self.desktop.windows = (TARGET, dialog)
+
+        def leave(_):
+            self.desktop.windows = (TARGET,)
+
+        self.clock.on_sleep = leave
+        start = self.clock.now
+        self.shot()
+        self.assertGreaterEqual(self.clock.now - start, 0.35)
+
+    def test_connect_before_show_and_wait_for_fade(self):
+        self.desktop.windows = (replace(TARGET, shown=False), OTHER)
+        self.desktop.active = OTHER.id
+        self.pilot.windows(self.clock)
+        self.desktop.windows = self.desktop.windows[:1]
+        start = self.clock.now
+        self.shot()
+        self.assertEqual(self.desktop.trace, ["connect", "show", "picture"])
+        self.assertGreaterEqual(self.clock.now - start, 0.35)
+
+    def test_target_capture_waits_for_unrelated_allowed_window_to_fade(self):
+        other_editor = replace(OTHER, app="Editor")
+        self.desktop.windows = (TARGET, other_editor)
+        self.pilot.windows(self.clock)
+        self.desktop.windows = (TARGET,)
+        self.pilot.windows(self.clock)
+        self.shot()
+        self.assertGreaterEqual(self.clock.now, 0.35)
+
+    def test_other_motion_does_not_retry_target_motion_does(self):
+        self.desktop.windows = (TARGET, OTHER)
+
+        def moving_other():
+            other = self.desktop.windows[1]
+            self.desktop.windows = (TARGET, replace(other, frame=replace(other.frame, x=other.frame.x + 2)))
+            return 230
+
+        self.desktop.picture_hook = moving_other
+        self.shot()
+        self.assertEqual(self.desktop.trace.count("picture"), 1)
+
+        def moving_target():
+            target, other = self.desktop.windows
+            self.desktop.windows = (replace(target, frame=replace(target.frame, x=target.frame.x + 2)), other)
+            return 230
+
+        self.desktop.picture_hook = moving_target
+        with self.assertRaisesRegex(Stop, "kept moving"):
+            self.shot()
+        self.assertEqual(self.desktop.trace.count("picture"), 4)
+
+    def test_shot_history_and_full_validation_before_input(self):
+        old = self.shot()
+        overview = self.shot(None)
+        with self.assertRaises(Stop):
+            self.pilot.act(self.clock, overview, [{"do": "wait", "ms": 0}])
+        image = None
+        for _ in range(7):
+            image = self.shot()
+        self.assertEqual(len(self.pilot.shots), 8)
+        self.desktop.trace.clear()
+        with self.assertRaisesRegex(Stop, "recent single-window"):
+            self.pilot.act(self.clock, old, [{"do": "wait", "ms": 0}])
+        for last in ({"do": "bad"}, {"do": "click", "x": 80, "y": 0}):
+            with self.assertRaisesRegex(Stop, "Invalid step 2"):
+                self.pilot.act(self.clock, image, [{"do": "type", "text": "a"}, last])
+        self.assertEqual(self.desktop.trace, [])
+
+    def test_input_and_new_shot(self):
+        image = self.shot()
+        self.desktop.active = OTHER.id
+        start = self.clock.now
+        result = self.pilot.act(self.clock, image, [
+            {"do": "click", "x": 50, "y": 45, "button": "middle", "count": 2},
+            {"do": "type", "text": "abc"},
+            {"do": "drag", "x": 40, "y": 40, "to_x": 10, "to_y": 10},
+            {"do": "scroll", "x": 55, "y": 49, "direction": "down", "notches": 3},
+            {"do": "key", "key": "ctrl+a"},
+        ])
+        self.assertLessEqual(self.clock.now - start, 0.3)
+        self.assertIn("show", self.desktop.trace)
+        self.assertIn(("click", ("middle", 2)), self.desktop.trace)
+        self.assertIn(("drag", ((40.5, 40.5), (10.5, 10.5))), self.desktop.trace)
+        self.assertIn(("scroll", ("down", 3)), self.desktop.trace)
+        self.assertNotEqual(json.loads(result[0]["text"])["image"], image)
+        self.assertEqual(result[1]["type"], "image")
+
+    def test_pointer_must_settle_and_has_a_limit(self):
+        image = self.shot()
+        start = self.clock.now
+
+        def moves_briefly(_):
+            if self.clock.now - start < 0.12:
+                self.desktop.pointer = (self.desktop.pointer[0] + 1, 5)
+
+        self.clock.on_sleep = moves_briefly
+        self.pilot.act(self.clock, image, [{"do": "key", "key": "a"}])
+        self.assertGreaterEqual(self.clock.now - start, 0.49)
+
+        def always_moves(_):
+            self.desktop.pointer = (self.desktop.pointer[0] + 1, 5)
+
+        self.clock.on_sleep = always_moves
+        start = self.clock.now
+        with self.assertRaisesRegex(Stop, "pointer did not stop"):
+            self.pilot.act(self.clock, image, [{"do": "key", "key": "a"}])
+        self.assertLessEqual(self.clock.now - start, 8.05)
+
+    def test_guard_window_pointer_focus_lock_and_partial(self):
+        image = self.shot()
+        steps = [{"do": "wait", "ms": 100}, {"do": "key", "key": "a"}]
+
+        def changed(change, seconds):
+            if seconds >= 0.1:
+                change()
+
+        for change, message in (
+            (lambda: setattr(self.desktop, "pointer", (65, 5)), "pointer was moved"),
+            (lambda: setattr(self.desktop, "active", OTHER.id), "lost focus"),
+            (lambda: setattr(self.desktop, "is_locked", True), "screen is locked"),
+            (lambda: setattr(self.desktop, "windows", (replace(TARGET, pid=44),)), "window closed"),
+            (lambda: setattr(self.desktop, "windows", (replace(TARGET, shown=False),)), "hidden or moved"),
+            (lambda: setattr(self.desktop, "windows", (replace(TARGET, frame=MONITOR),)), "hidden or moved"),
+        ):
+            with self.subTest(reason=message):
+                self.desktop.windows, self.desktop.active = (TARGET,), TARGET.id
+                self.desktop.is_locked, self.desktop.pointer = False, (5, 5)
+                self.clock.on_sleep = lambda seconds: changed(change, seconds)
+                with self.assertRaisesRegex(Stop, f"Stopped at step 2 of 2 .*1 finished.*{message}"):
+                    self.pilot.act(self.clock, image, steps)
+        self.clock.on_sleep = None
+        self.desktop.windows = (TARGET, OTHER)
+        with self.assertRaisesRegex(Stop, "covers the input point"):
+            self.pilot.act(self.clock, image, [{"do": "drag", "x": 0, "y": 25, "to_x": 50, "to_y": 25}])
+        self.desktop.during_hook = lambda: setattr(self.desktop, "pointer", (65, 5))
+        with self.assertRaisesRegex(Stop, "may have partially executed.*Take a new screenshot"):
+            self.pilot.act(self.clock, image, [{"do": "type", "text": "x"}])
+
+    def test_wait_stable_reaction_quiet_and_animation_deadlines(self):
+        image = self.shot()
+        steps = [{"do": "click", "x": 4, "y": 4}, {"do": "wait_stable", "ms": 9000}]
+        for reaction_delay, animated, expected in ((0.25, False, 0.9), (0.25, True, 1.8), (99, False, 1.9)):
+            with self.subTest(reaction=reaction_delay, animated=animated):
+                start = self.clock.now
+                self.desktop.trace.clear()
+
+                def page():
+                    elapsed = self.clock.now - start
+                    if elapsed < reaction_delay:
+                        return 40
+                    return 100 if not animated or int(elapsed * 10) % 2 else 230
+
+                self.desktop.picture_hook = page
+                self.pilot.act(self.clock, image, steps)
+                self.assertEqual(self.desktop.trace[0], "picture")
+                self.assertEqual(self.desktop.trace[1][0], "click")
+                self.assertAlmostEqual(self.clock.now - start, expected, delta=0.23)
+        start = self.clock.now
+        self.pilot.act(self.clock, image, [{"do": "wait_stable", "ms": 200}])
+        self.assertLess(self.clock.now - start, 0.25)
+
+    def test_waiting_again_gives_a_slow_page_time(self):
+        image = self.shot()
+        start = self.clock.now
+        self.desktop.picture_hook = lambda: 40 if self.clock.now - start < 4 else 230
+        content = self.pilot.act(self.clock, image, [{"do": "click", "x": 4, "y": 4}, {"do": "wait_stable"}])
+        self.assertLess(self.clock.now - start, 2.1)
+        self.clock.sleep(1)
+        image = json.loads(content[0]["text"])["image"]
+        content = self.pilot.act(self.clock, image, [{"do": "wait_stable"}])
+        picture = Image.open(io.BytesIO(base64.b64decode(content[1]["data"])))
+        self.assertEqual(picture.getpixel((5, 5)), (230, 230, 230))
+        self.assertLess(self.clock.now - start, 4.7)
+
+    def test_refusal_outlives_a_lost_desktop(self):
+        self.desktop.windows = (OTHER,)
+        for pilot in (self.pilot, Pilot(self.desktop, self.pilot.policy, self.consent)):
+            with self.assertRaises(Stop):
+                pilot.screenshot(self.clock, OTHER.id)
+        self.assertEqual(len(self.consent.asked), 1)
+
+    def test_wait_before_wait_stable_is_not_added_on_top(self):
+        image = self.shot()
+        start = self.clock.now
+        self.desktop.picture_hook = lambda: 40 if self.clock.now - start < 0.3 else 230
+        self.pilot.act(self.clock, image, [{"do": "click", "x": 4, "y": 4}, {"do": "wait", "ms": 1500},
+                                           {"do": "wait_stable"}])
+        self.assertLess(self.clock.now - start, 2.1)
+
+    def test_wait_stable_does_not_take_the_old_page_for_the_new_one(self):
+        image = self.shot()
+        start = self.clock.now
+
+        def page():  # a menu closes, the server thinks, the page arrives
+            elapsed = self.clock.now - start
+            return 40 if elapsed < 0.1 else 100 if elapsed < 1.2 else 230
+
+        self.desktop.picture_hook = page
+        content = self.pilot.act(self.clock, image, [{"do": "key", "key": "Return"}, {"do": "wait_stable"}])
+        picture = Image.open(io.BytesIO(base64.b64decode(content[1]["data"])))
+        self.assertEqual(picture.getpixel((5, 5)), (230, 230, 230))
+
+    def test_mouse_may_move_once_no_input_is_left(self):
+        image = self.shot()
+
+        def take_mouse(_):
+            self.desktop.pointer = (70, 50)
+
+        self.desktop.during_hook = lambda: setattr(self.clock, "on_sleep", take_mouse)
+        steps = [{"do": "click", "x": 4, "y": 4}, {"do": "wait_stable"}]
+        self.assertEqual(self.pilot.act(self.clock, image, steps)[1]["type"], "image")
+        self.clock.on_sleep, self.desktop.pointer = None, (5, 5)
+        with self.assertRaisesRegex(Stop, "moved by the user"):
+            self.pilot.act(self.clock, image, [*steps, {"do": "key", "key": "a"}])
+
+    def test_no_picture_while_windows_are_drawn_elsewhere(self):
+        self.shot()
+        self.desktop.effects = frozenset({"blur", "highlightwindow"})
+        self.desktop.trace.clear()
+        with self.assertRaisesRegex(Stop, "window switcher"):
+            self.shot()
+        self.assertNotIn("picture", self.desktop.trace)
+        self.desktop.effects = frozenset({"squash"})
+        self.clock.on_sleep = lambda _: setattr(self.desktop, "effects", frozenset({"blur"}))
+        self.shot()
+
+    def test_no_input_under_a_window_switcher(self):
+        image = self.shot()
+
+        def pilot_look(job, original=self.desktop.look):
+            return replace(original(job), effects=frozenset({"overview"}))
+
+        self.desktop.look = pilot_look
+        with self.assertRaisesRegex(Stop, "window switcher"):
+            self.pilot.act(self.clock, image, [{"do": "click", "x": 4, "y": 4}])
+        self.assertFalse([event for event in self.desktop.trace if event[0] == "click"])
+
+    def test_input_waits_until_the_desktop_has_switched(self):
+        image = self.shot()
+        self.desktop.windows = (replace(TARGET, shown=False),)
+        show = self.desktop.show
+
+        def slide(job, window):
+            show(job, window)
+            self.desktop.effects = frozenset({"slide"})
+            self.clock.on_sleep = lambda _: setattr(self.desktop, "effects", frozenset())
+
+        self.desktop.show = slide
+        self.pilot.act(self.clock, image, [{"do": "click", "x": 4, "y": 4}])
+        self.assertIn(("click", ("left", 1)), self.desktop.trace)
+
+    def test_launcher_shortcuts_are_reserved(self):
+        with (tempfile.TemporaryDirectory(dir=".") as config,
+              patch.dict(os.environ, {"XDG_CONFIG_HOME": config})):
+            Path(config, "kglobalshortcutsrc").write_text(
+                "[kwin]\n_k_friendly_name=F7\n[services][x.desktop]\n_launch=Ctrl+Shift+B\\tF8\n")
+            shortcuts = read_shortcuts()
+        self.assertEqual(shortcuts, {(frozenset({"ctrl", "shift"}), "b"), (frozenset(), "f8")})
+
+    def test_picture_waits_for_restored_or_resized_target(self):
+        self.shot()
+        for change in ({"shown": False}, {"frame": Rect(0, 0, 90, 70)}):
+            self.clock.sleep(1)
+            self.desktop.windows = (replace(TARGET, **change),)
+            self.pilot.windows(self.clock)
+            start = self.clock.now
+            self.shot()
+            self.assertGreaterEqual(self.clock.now - start, 0.35)
+
+    def test_foreign_dialog_is_explained(self):
+        image = self.shot()
+        chooser = replace(OTHER, app="xdg-desktop-portal-kde", parent=TARGET.id, frame=Rect(60, 50, 5, 5))
+        self.desktop.windows = (TARGET, chooser)
+        self.desktop.show = lambda job, window: None
+        self.desktop.active = chooser.id
+        with self.assertRaisesRegex(Stop, "dialog you may not use"):
+            self.pilot.act(self.clock, image, [{"do": "type", "text": "a"}])
+
+    def test_own_dialog_keeps_the_focus(self):
+        image = self.shot()
+        self.desktop.windows = (TARGET, replace(TARGET, id="dialog", parent=TARGET.id))
+        self.desktop.active = "dialog"
+        self.desktop.trace.clear()
+        self.pilot.act(self.clock, image, [{"do": "type", "text": "a"}])
+        self.assertNotIn("show", self.desktop.trace)
+
+    def test_new_window_points_to_the_window_list(self):
+        image = self.shot()
+
+        def opens():
+            self.desktop.windows = (TARGET, replace(TARGET, id="login", frame=Rect(40, 40, 20, 20)))
+            self.desktop.active = "login"
+
+        self.desktop.during_hook = opens
+        with self.assertRaisesRegex(Stop, "Call windows"):
+            self.pilot.act(self.clock, image, [{"do": "click", "x": 4, "y": 4}, {"do": "wait_stable"}])
+
+    def test_step_errors_name_the_fields(self):
+        with self.assertRaisesRegex(Stop, "scroll needs direction, notches, x, y"):
+            rule().check_steps([{"do": "scroll"}])
+        rule().check_steps([{"do": "wait_stable"}, {"do": "key", "key": "Enter"}, {"do": "key", "key": "PageDown"}])
+        with self.assertRaisesRegex(Stop, "Page_Down"):
+            rule().check_steps([{"do": "key", "key": "Entre"}])
+
+    def test_closed_window_after_last_input(self):
+        image = self.shot()
+
+        def click(job, point, button, count, guard):
+            guard(self.desktop.look(job), "before")
+            self.desktop.windows = ()
+
+        self.desktop.click = click
+        result = self.pilot.act(self.clock, image, [{"do": "click", "x": 2, "y": 2}])
+        self.assertEqual(result, [{"type": "text", "text": "The target window closed. Call windows to see what is open now."}])
+
+
+class RpcIO:
+    def __init__(self):
+        self.inbox, self.outbox = queue.Queue(), queue.Queue()
+
+    def __iter__(self):
+        return iter(self.inbox.get, None)
+
+    def write(self, line):
+        self.outbox.put(json.loads(line))
+
+    def flush(self):
+        pass
+
+    def send(self, method, request_id, params=None):
+        self.inbox.put(json.dumps({"jsonrpc": "2.0", "id": request_id, "method": method,
+                                   "params": {} if params is None else params}))
+
+
+class MCPTests(unittest.TestCase):
+    def setUp(self):
+        runtime = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, {"XDG_RUNTIME_DIR": runtime}))
+
+    def start(self, factory):
+        io = RpcIO()
+        server = Server(factory, rule(), io, io)
+        thread = threading.Thread(target=server.run, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 1)
+        self.addCleanup(io.inbox.put, None)
+        return io, thread
+
+    def test_methods_bad_lines_and_error_sanitizing(self):
+        class Failure(Desktop):
+            def look(self, job):
+                raise RuntimeError("private detail")
+
+        desktop = Failure()
+        io, _ = self.start(lambda: desktop)
+        io.inbox.put("{")
+        io.inbox.put("null")
+        io.send("initialize", 1, {"protocolVersion": "2025-03-26"})
+        io.send("ping", 2)
+        io.send("ping", 3, [])
+        io.send("unrecognized", 4)
+        io.send("tools/list", 5)
+        io.send("tools/call", 6, {"name": "windows"})
+        io.send("tools/call", 7, {"name": "screenshot", "arguments": {"window": False}})
+        results = [io.outbox.get(timeout=1) for _ in range(9)]
+        self.assertEqual(results[0]["error"]["code"], -32700)
+        self.assertEqual(results[1]["error"]["code"], -32600)
+        self.assertEqual(results[2]["result"]["protocolVersion"], "2025-03-26")
+        self.assertIn("tools", results[2]["result"]["capabilities"])
+        self.assertEqual(results[3]["result"], {})
+        self.assertEqual(results[4]["error"]["code"], -32602)
+        self.assertEqual(results[5]["error"]["code"], -32601)
+        tools = {tool["name"]: tool for tool in results[6]["result"]["tools"]}
+        for name in ("windows", "screenshot"):
+            self.assertTrue(tools[name]["annotations"]["readOnlyHint"])
+        self.assertTrue(tools["act"]["annotations"]["destructiveHint"])
+        self.assertEqual(results[7]["error"], {"code": -32603, "message": "RuntimeError"})
+        self.assertEqual(results[8]["error"]["code"], -32602)
+        self.assertEqual(desktop.trace, ["rest"])
+
+    def test_unusable_desktop_is_replaced(self):
+        old, new = Desktop(), Desktop()
+        old.usable = False
+        desktops = iter((old, new))
+        io, thread = self.start(lambda: next(desktops))
+        for request_id in (1, 2):
+            io.send("tools/call", request_id, {"name": "windows"})
+            self.assertEqual(io.outbox.get(timeout=1)["id"], request_id)
+        io.inbox.put(None)
+        thread.join(1)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(old.trace, ["rest", "close"])
+        self.assertEqual(new.trace, ["rest", "close"])
+
+    def test_reader_cancels_active_request_on_notification_or_eof(self):
+        for by_eof in (False, True):
+            with self.subTest(by_eof=by_eof):
+                started = threading.Event()
+
+                class Blocked(Desktop):
+                    def look(self, job):
+                        started.set()
+                        job.sleep(3)
+                        return super().look(job)
+
+                desktop = Blocked()
+                io, thread = self.start(lambda: desktop)
+                io.send("tools/call", "job", {"name": "windows"})
+                self.assertTrue(started.wait(1))
+                if by_eof:
+                    io.inbox.put(None)
+                else:
+                    io.inbox.put(json.dumps({"jsonrpc": "2.0", "method": "notifications/cancelled",
+                                             "params": {"requestId": "job"}}))
+                result = io.outbox.get(timeout=1)["result"]
+                self.assertTrue(result["isError"])
+                self.assertIn("Cancelled", result["content"][0]["text"])
+                if not by_eof:
+                    io.send("ping", 2)
+                    self.assertEqual(io.outbox.get(timeout=1)["result"], {})
+                    io.inbox.put(None)
+                thread.join(1)
+                self.assertFalse(thread.is_alive())
+                self.assertEqual(desktop.trace, ["rest", "close"])
+
+    def test_second_session_starts_and_only_waits_for_the_desktop(self):
+        with (tempfile.TemporaryDirectory(dir=".") as runtime,
+              patch.dict(os.environ, {"XDG_RUNTIME_DIR": runtime})):
+            io, thread = self.start(Desktop)
+            with session_lock():
+                io.send("initialize", 1)
+                self.assertIn("instructions", io.outbox.get(timeout=1)["result"])
+                io.send("tools/call", 2, {"name": "windows"})
+                self.assertIn("Another assistant", io.outbox.get(timeout=1)["result"]["content"][0]["text"])
+            io.send("tools/call", 3, {"name": "windows"})
+            self.assertNotIn("isError", io.outbox.get(timeout=1)["result"])
+            io.inbox.put(None)
+            thread.join(1)
+
+    def test_flock_and_usage(self):
+        with (tempfile.TemporaryDirectory(dir=".") as runtime,
+              patch.dict(os.environ, {"XDG_RUNTIME_DIR": runtime})):
+            with session_lock():
+                with self.assertRaisesRegex(Stop, "Another assistant session"):
+                    with session_lock():
+                        self.fail("acquired the lock twice")
+            with session_lock():
+                self.assertTrue(Path(runtime, "kwinpilot.lock").is_file())
+        output = io.StringIO()
+        with patch("sys.argv", ["kwinpilot", "--help"]), patch("sys.stderr", output):
+            self.assertEqual(__main__.main(), 2)
+        self.assertTrue(output.getvalue().startswith("Usage: kwinpilot [APP...]\n"))
+
+    def test_answers_are_stored_privately(self):
+        with (tempfile.TemporaryDirectory(dir=".") as config,
+              patch.dict(os.environ, {"XDG_CONFIG_HOME": config})):
+            self.assertEqual(consent.load(), set())
+            consent.remember("Brave-Browser")
+            consent.remember("org.kde.dolphin")
+            self.assertEqual(consent.load(), {"brave-browser", "org.kde.dolphin"})
+            file = Path(config, "kwinpilot", "allowed")
+            self.assertEqual(file.stat().st_mode & 0o777, 0o600)
+            file.write_text(file.read_text().replace("org.kde.dolphin\n", "\n"))
+            self.assertEqual(consent.load(), {"brave-browser"})
+            file.write_bytes(b"\xff\n")
+            consent.load()
+
+    def test_runtime_source_has_no_forbidden_imports_or_calls(self):
+        banned = {"subprocess", "socket", "urllib", "http", "ctypes", "uinput"}
+        calls = banned | {"exec", "eval", "system", "popen", "__import__", "ScreenShot2"}
+        source = Path(__file__).resolve().parents[1] / "kwinpilot"
+        for path in source.rglob("*.py"):
+            with self.subTest(path=path.name):
+                tree = ast.parse(path.read_text(encoding="utf-8"))
+                for node in ast.walk(tree):
+                    if isinstance(node, ast.Import):
+                        self.assertFalse({item.name.split(".")[0] for item in node.names} & banned)
+                    elif isinstance(node, ast.ImportFrom) and node.module:
+                        self.assertNotIn(node.module.split(".")[0], banned)
+                    elif isinstance(node, ast.Call):
+                        function = node.func
+                        if isinstance(function, ast.Name):
+                            self.assertNotIn(function.id, calls)
+                        elif isinstance(function, ast.Attribute):
+                            self.assertNotIn(function.attr, calls)
+                    elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+                        self.assertNotIn("ScreenShot2", node.value)
+                        self.assertNotIn("KWIN_SCREENSHOT_NO_PERMISSION_CHECKS", node.value)
+
+
+if __name__ == "__main__":
+    unittest.main()
