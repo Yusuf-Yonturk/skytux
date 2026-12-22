@@ -13,6 +13,10 @@ class Stop(Exception):
     """Work ended on purpose. The message is written for the assistant and never contains text read from the screen."""
 
 
+class Taken(Stop):
+    """The user has taken the mouse."""
+
+
 @dataclass(frozen=True)
 class Rect:
     x: float

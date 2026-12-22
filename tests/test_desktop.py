@@ -792,6 +792,9 @@ class CameraTests(unittest.TestCase):
         start = time.monotonic()
         self.assertEqual(self.camera.picture(Job()), "fallback")
         self.assertGreaterEqual(time.monotonic() - start, 0.19)
+        start = time.monotonic()
+        self.assertEqual(self.camera.picture(Job(), 0.06), "fallback")
+        self.assertLess(time.monotonic() - start, 0.15)
 
     def test_rest_reopens_video(self):
         self.assertEqual(self.camera.picture(Job()), "first 1")

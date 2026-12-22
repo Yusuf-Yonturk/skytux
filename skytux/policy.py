@@ -23,6 +23,13 @@ _RISKY_PREFIXES = ("xterm", "rxvt", "urxvt", "kcmshell", "systemsettings", "jetb
 
 EVERYTHING = "*"  # stands for every application that is not off limits
 
+_BROWSERS = frozenset("""
+    brave-browser com.brave.browser google-chrome com.google.chrome chromium chromium-browser org.chromium.chromium
+    firefox org.mozilla.firefox firefox_firefox librewolf io.gitlab.librewolf-community zen app.zen_browser.zen
+    vivaldi vivaldi-stable com.vivaldi.vivaldi microsoft-edge com.microsoft.edge opera com.opera.opera
+    org.gnome.epiphany org.kde.falkon
+""".split())
+
 _FIELDS = {
     "click": ({"x", "y"}, {"button", "count"}),
     "drag": ({"x", "y", "to_x", "to_y"}, set()),
@@ -44,6 +51,10 @@ _MODIFIERS = {"super", "ctrl", "alt", "shift"}
 
 def is_shell(window):
     return "plasmashell" in re.findall(r"[a-z0-9]+", window.app.casefold()) or window.app == "gnome-shell"
+
+
+def is_browser(app):
+    return app.casefold() in _BROWSERS
 
 
 def is_portal(app):
@@ -192,6 +203,26 @@ class Policy:
                 self._check_step(step)
             except Stop as error:
                 raise Stop(f"Invalid step {i}. {error}") from None
+
+    def check_unseen(self, app, steps):
+        """Allow only steps that do no harm in a window the assistant has not looked at."""
+        from .keys import parse
+
+        inputs = [step for step in steps if step["do"] not in ("wait", "wait_stable")]
+        if not inputs:
+            return
+        keys = [_chord(parse(step["key"])) if step["do"] == "key" else None for step in inputs]
+        if tier(app) != "risky" and all(key in {(frozenset(), name) for name in ("pageup", "pagedown", "home", "end")} for key in keys):
+            return
+        # A page can catch other shortcuts, but a new tab always takes the text itself. After Return that is over: the
+        # next text could go into a chat.
+        if keys[-1] == (frozenset(), "return"):
+            inputs.pop()
+        if is_browser(app) and keys[0] == (frozenset({"ctrl"}), "t") and all(step["do"] == "type" for step in inputs[1:]):
+            return
+        raise Stop("Take a screenshot of this window first. Without one, only Page_Up, Page_Down, Home and End work, and "
+                   "in a browser ctrl+t followed by text and one Return. Terminals, code editors, "
+                   "file managers and system settings always need one.")
 
     def _check_step(self, step):
         if type(step) is not dict or type(step.get("do")) is not str or step["do"] not in _FIELDS:

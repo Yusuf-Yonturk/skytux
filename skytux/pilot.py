@@ -4,13 +4,14 @@ import json
 import math
 import time
 import uuid
+from dataclasses import replace
 from collections import OrderedDict
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 
 from . import consent
-from .model import Stop
-from .policy import EVERYTHING, is_portal, is_shell, tier
-from .view import render, same_sample, stability_sample
+from .model import Job, Stop, Taken
+from .policy import EVERYTHING, is_browser, is_portal, is_shell, tier
+from .view import is_turning, render, same_sample, stability_sample, top_strip
 
 # Effects that draw windows away from where KWin says they are. The first group follows the user's own action.
 _DISPLACED = frozenset(("highlightwindow", "overview", "windowview", "tileseditor", "desktopgrid", "cube", "slide"))
@@ -21,6 +22,8 @@ _INPUT = {"click", "drag", "scroll", "type", "key"}
 _LOADING = 1.5, 3.0, 2.5
 _CLICKED = 0.8, 1.5, 1.5
 _OTHER = 0, 1.0, 1.5
+_PAGE = 4.5  # a page that is still loading after this long is shown as it is
+_GLIMPSE = 0.06  # seconds to wait for a frame that is only compared with the last one
 _AGAIN = 0, 3.0, 2.5  # a call that only waits, because the last picture still showed the old page
 
 
@@ -53,6 +56,10 @@ class _TargetMoved(Stop):
     pass
 
 
+def _layout(scene):
+    return [(w.id, w.frame, w.shown, w.opacity) for w in scene.windows], scene.active
+
+
 def _name_parts(name):
     """An application may call itself org.kde.kwrite in one place and kwrite in another."""
     name = name.casefold()
@@ -68,6 +75,8 @@ class Pilot:
         self._fading = []
         self._growing = []
         self._consent = consent
+        self._left = None  # where the last action left the mouse
+        self._settled = None  # the frame that ended the last wait, if it can serve as the result
 
     @contextmanager
     def _permission(self, job, window, steps=None):
@@ -82,6 +91,7 @@ class Pilot:
             if time.monotonic() < policy.refused.get(app, 0):
                 raise Stop("The user has just refused this application.")
             answer = self._consent.ask(job, window, kind, steps, lambda: self.desktop.raise_own(job))
+            self._note_pointer()  # it only rests where the answer was
             if answer not in ("now", "app", "all"):
                 policy.refused[app] = time.monotonic() + 60
                 raise Stop("The user did not allow this application. Do not try another way.")
@@ -92,6 +102,7 @@ class Pilot:
                 self._consent.remember(name)
             # The question has to fade out, and the hand that answered it has to let go of the mouse.
             job.sleep(0.5)
+            self._note_pointer()
         try:
             if once:
                 policy.current = (window.id, window.pid, app)
@@ -133,14 +144,18 @@ class Pilot:
 
     def windows(self, job):
         windows = []
-        for window in self._look(job).windows:
+        scene = self._look(job)
+        pointed = self._pointed(scene)
+        for window in scene.windows:
             if window.popup or is_shell(window):
                 continue
             allowed = self.policy.allows(window)
             permission = "granted" if allowed else "never" if tier(window.app) == "never" else "ask"
             row = {"id": window.id, "app": window.app, "permission": permission, "shown": window.shown}
-            if allowed:
+            if allowed and window.title:
                 row["title"] = window.title
+            if window is pointed:
+                row["pointer"] = True
             windows.append(row)
         return [_text(json.dumps(windows, ensure_ascii=True))]
 
@@ -184,6 +199,12 @@ class Pilot:
                 else "It was started, but no window of it has appeared yet.")
         return [_text(text), *self.windows(job)]
 
+    def _pointed(self, scene):
+        """The window in which the user, and not the last action, has put the mouse."""
+        if self._left is not None and math.dist(scene.pointer, self._left) <= 3:
+            return None
+        return scene.at(scene.pointer)
+
     def _visible(self, window, target, scene):
         return self.policy.allows(window) if target is None else self.policy.belongs(window, target, scene)
 
@@ -206,7 +227,7 @@ class Pilot:
             else:
                 job.sleep(0.05)
 
-    def _frame(self, job, target, image_id, fixed=False, guard=None):
+    def _frame(self, job, target, image_id, fixed=False, guard=None, patience=0.2):
         for _ in range(3):
             before = self._before_frame(job, target)
             current = None
@@ -218,7 +239,7 @@ class Pilot:
                     raise _TargetMoved("The target window moved.")
             if guard is not None:
                 guard(before, "before")
-            image = self.desktop.picture(job)
+            image = self.desktop.picture(job, patience)
             after = self._look(job)
             self._unlocked(job)
             if after.effects & _MOVING:
@@ -236,26 +257,38 @@ class Pilot:
             return render(image, self.desktop.monitor, before, after, self.policy, current, image_id)
         raise Stop("The windows kept moving.")
 
-    def _image(self, job, target):
-        image_id = uuid.uuid4().hex
-        shot, image, _ = self._frame(job, target, image_id)
+    def _image(self, job, target, pointed=None):
+        shot, image, _ = self._frame(job, target, uuid.uuid4().hex)
+        spot = None
+        if pointed is not None:
+            window, point = pointed
+            now = self._last_scene.window(window.id)
+            if now is not None and now.shown and now.frame == window.frame and shot.area.contains(point):
+                spot = shot.pixel(point)
+        return self._publish(shot, image, spot)
+
+    def _publish(self, shot, image, spot=None):
         data = io.BytesIO()
         image.save(data, format="PNG")
-        self.shots[image_id] = shot
+        self.shots[shot.id] = shot
         if len(self.shots) > 8:
             self.shots.popitem(last=False)
-        info = {"image": image_id, "window": shot.target.id if shot.target else None,
+        info = {"image": shot.id, "window": shot.target.id if shot.target else None,
                 "width": shot.size[0], "height": shot.size[1]}
+        if spot is not None:
+            info["pointer"] = spot
         return [_text(json.dumps(info)), {"type": "image", "mimeType": "image/png",
                                          "data": base64.b64encode(data.getvalue()).decode("ascii")}]
 
     def screenshot(self, job, window=None):
         self._unlocked(job)
-        if window is None:
-            return self._screenshot(job, None)
-        found = self._find(self._look(job), window)
-        with self._permission(job, found):
-            return self._screenshot(job, found.id)
+        scene = self._look(job)
+        found = None if window is None else self._find(scene, window)
+        asked = found is not None and not self.policy.allows(found)
+        with nullcontext() if found is None else self._permission(job, found):
+            over = None if asked else self._pointed(scene)
+            pointed = (over, scene.pointer) if over is not None and self._visible(over, found, scene) else None
+            return self._screenshot(job, found and found.id, pointed)
 
     def _find(self, scene, name):
         """The window with this id, or else the frontmost one of the application with this name."""
@@ -271,7 +304,8 @@ class Pilot:
             raise Stop("Several applications match. Call windows and use an id.")
         return max(enumerate(named), key=lambda entry: (entry[1].id == scene.active, entry[1].shown, entry[0]))[1]
 
-    def _screenshot(self, job, window):
+    def _connect(self, job):
+        pointer = self._look(job).pointer
         self.desktop.connect(job)
         self._unlocked(job)
         scene = self._look(job)
@@ -281,13 +315,19 @@ class Pilot:
                 w.shown and is_portal(w.app) for w in scene.windows):
             job.sleep(0.05)
             scene = self._look(job)
+        if math.dist(scene.pointer, pointer) > 3:
+            self._left = scene.pointer  # the user has just answered the desktop's own question
+        return scene
+
+    def _screenshot(self, job, window, pointed=None):
+        scene = self._connect(job)
         target = None
         if window is not None:
             target = self._window(scene, window)
             if not target.shown or not self.policy.belongs(scene.window(scene.active), target, scene):
                 self.desktop.show(job, target.id)
                 job.sleep(0.08)
-        return self._image(job, target)
+        return self._image(job, target, pointed)
 
     def _idle_pointer(self, job):
         pointer = self._look(job).pointer
@@ -317,7 +357,7 @@ class Pilot:
                 raise Stop("A dialog you may not use is open over this window. Ask the user to answer it.")
             raise _TargetClosed("The target window lost focus.")
         if pointer is not None and (phase == "before" or command in ("type", "key")) and math.dist(pointer, scene.pointer) > 30:
-            raise Stop("The pointer was moved by the user.")
+            raise Taken("The pointer was moved by the user.")
         if point is not None:
             positions = (point,) if end is None else _drag_points(scene, point, end)
             if any(not self.policy.belongs(scene.at(position), current, scene) for position in positions):
@@ -326,7 +366,9 @@ class Pilot:
                 raise Stop("The pointer is over another window.")
 
     def _sample(self, job, target, guard):
-        _, image, mask = self._frame(job, target, "", fixed=True, guard=guard)
+        shot, image, mask = self._frame(job, target, "", fixed=True, guard=guard, patience=_GLIMPSE)
+        self._sampled = shot, image, _layout(self._last_scene)
+        self._strip = top_strip(shot, image) if is_browser(target.app) else None
         return stability_sample(image, mask)
 
     def _wait_stable(self, job, target, guard, baseline, ms, since, pace):
@@ -341,13 +383,17 @@ class Pilot:
             reaction = None
         changed = reaction is not None
         previous = baseline
+        turning = -math.inf
         still = start if reaction is None else reaction
         while time.monotonic() < deadline:
             job.sleep(min(0.1, max(0, deadline - time.monotonic())))
             if time.monotonic() >= deadline:
                 break
+            layout, strip = self._sampled[2], self._strip
             current = self._sample(job, target, guard)
             now = time.monotonic()
+            if is_turning(strip, self._strip):
+                turning = now
             if reaction is None:
                 changed = not same_sample(baseline, current)
                 if not changed and now - since < patience:
@@ -359,7 +405,14 @@ class Pilot:
                 still = now
                 previous = current
                 changed = True
-            if (now - still >= 0.35 and now - since >= least) or now - reaction >= moving:
+            loading = now - turning < 0.35
+            if loading and pace is not _OTHER and now - since < _PAGE:
+                continue
+            if now - still >= 0.35 and now - since >= least:
+                if layout == self._sampled[2]:
+                    self._settled = self._sampled
+                break
+            if now - reaction >= moving:
                 break
         return changed
 
@@ -379,6 +432,23 @@ class Pilot:
                     return True
                 job.sleep(0.05)
 
+    def act_unseen(self, job, window, steps):
+        """Do steps that need no picture, which saves the assistant a turn."""
+        self.policy.check_steps(steps)
+        self._unlocked(job)
+        found = self._find(self._look(job), window)
+        self.policy.check_unseen(found.app, steps)
+        with self._permission(job, found, steps):
+            scene = self._connect(job)
+            if scene.active != found.id:
+                self.desktop.show(job, found.id)
+            scene = self._before_frame(job, found)
+            target = self._window(scene, found.id, found)
+            if any(s["do"] in _INPUT for s in steps) and any(
+                    w.popup and w.shown and w.pid == target.pid for w in scene.windows):
+                raise Stop("A menu is open in this window. Take a screenshot first.")
+            return self._act(job, target, steps, [(None, None)] * len(steps), unseen=True)
+
     def act(self, job, image, steps):
         shot = self.shots.get(image)
         if shot is None or shot.target is None:
@@ -395,10 +465,11 @@ class Pilot:
         with self._permission(job, shot.target, steps):
             return self._act(job, shot.target, steps, points)
 
-    def _act(self, job, target, steps, points):
+    def _act(self, job, target, steps, points, unseen=False):
         n = len(steps)
         partial = False
         i, command = 1, steps[0]["do"]
+        self._settled = None
         try:
             self._unlocked(job)
             pointer = self._idle_pointer(job)
@@ -413,6 +484,7 @@ class Pilot:
             for i, (step, (point, end)) in enumerate(zip(steps, points), 1):
                 command = step["do"]
                 partial = False
+                self._settled = None
                 self._unlocked(job)
 
                 # With no input left, a moving mouse is no reason to withhold the result.
@@ -422,6 +494,10 @@ class Pilot:
                 def guard(scene, phase):
                     job.check()
                     self._guard(scene, phase, target, expected, command, point, end)
+                    if unseen and command in _INPUT:
+                        front = scene.window(scene.active)
+                        if target.parent is not None or front is None or (front.id != target.id and not front.popup):
+                            raise Stop("A dialog is open in this window.")
 
                 def follow():
                     nonlocal target
@@ -452,9 +528,19 @@ class Pilot:
                         guard(scene, phase)
                         partial = True
 
-                    self._input(job, step, point, end, input_guard)
+                    try:
+                        self._input(job, step, point, end, input_guard)
+                    except Taken:
+                        self._left = None
+                        raise
+                    except Stop:
+                        if partial and point is not None:
+                            self._note_pointer()
+                        raise
+                    if unseen and command == "key" and any(s["do"] == "type" for s in steps[i:]):
+                        self._await_tab(job, target)
                     if point is not None:
-                        pointer = point if end is None else end
+                        pointer = self._left = point if end is None else end
                     # After these a page may load: the first change is often only a closing menu, and the old
                     # page then stands still until the server answers.
                     since = time.monotonic()
@@ -463,10 +549,16 @@ class Pilot:
                 elif command == "wait" and (more or not any(s["do"] in _INPUT for s in steps[:i])):
                     job.sleep(step["ms"] / 1000)  # whether the next input can go out early, only the caller knows
                 else:
-                    if not any(s["do"] in _INPUT for s in steps[:i]):
-                        baseline = self._sample(job, target, guard)
-                        since, pace = time.monotonic(), _AGAIN
                     try:
+                        if not any(s["do"] in _INPUT for s in steps[:i]):
+                            since, pace = time.monotonic(), _AGAIN
+                            try:
+                                baseline = self._sample(job, target, guard)
+                            except _TargetMoved:
+                                if more:
+                                    raise
+                                follow()
+                                baseline = None
                         changed = self._settle(job, lambda: target, guard, baseline, step.get("ms", 8000), since, pace,
                                                None if more else follow)
                     except _TargetClosed:
@@ -499,8 +591,29 @@ class Pilot:
             if now is None or (active.pid == target.pid and not (inside and scene.owns(target.id, active.id))):
                 return self._image(job, active)
         if now is not None and now.shown and self.policy.belongs(active, now, scene):
+            if self._settled is not None and not scene.effects & _MOVING:
+                shot, image, layout = self._settled
+                if layout == _layout(scene) and shot.target == now:
+                    self._unlocked(job)
+                    return self._publish(replace(shot, id=uuid.uuid4().hex), image)
             return self._image(job, target)
         return [_text("The window closed or another one is in front. These are open now."), *self.windows(job)]
+
+    def _await_tab(self, job, target):
+        """Give the new tab time to take the focus. A window without tabs opens it in another one."""
+        until = time.monotonic() + 0.5
+        while time.monotonic() < until:
+            job.sleep(0.02)
+            window = self._look(job).window(target.id)
+            if window is None or window.title != target.title:
+                job.sleep(0.05)
+                return
+
+    def _note_pointer(self):
+        try:
+            self._left = self.desktop.look(Job(1)).pointer
+        except Stop:
+            self._left = None
 
     def _input(self, job, step, point, end, guard):
         command = step["do"]

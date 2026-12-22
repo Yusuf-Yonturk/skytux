@@ -116,6 +116,18 @@ def stability_sample(image, mask):
     return image.convert("L").resize(size, Image.Resampling.BOX), _resize_mask(mask, size)
 
 
+def top_strip(shot, image):
+    """The part of a browser window with its tabs, where an icon turns while a page is loading."""
+    return image.crop((0, 0, image.width, round(90 * image.width / shot.area.width))).convert("L")
+
+
+def is_turning(old, new):
+    if old is None or new is None or old.size != new.size:
+        return False
+    changed = ImageChops.difference(old, new).point([0] * 9 + [255] * 247).getbbox()
+    return changed is not None and changed[2] - changed[0] > 3  # narrower is the text cursor in the address bar
+
+
 def same_sample(first, second):
     old, old_mask = first
     new, new_mask = second

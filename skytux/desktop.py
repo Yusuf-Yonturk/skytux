@@ -8,7 +8,7 @@ from .camera import Camera
 from .gnome import Gnome
 from .keys import parse
 from .kwin import KWin
-from .model import Job, Stop
+from .model import Job, Stop, Taken
 from .portal import Portal
 
 
@@ -93,21 +93,22 @@ class Desktop:
         self._portal.connect(job)
         self._check(job)
         if self._screens is None:
-            self._screens = self._shell.look(job).screens
+            screens = self._shell.look(job).screens
             if isinstance(self._shell, Gnome):
                 # GNOME adds the keyboard with the first key, and that key does not reach the window. Shift does no harm.
                 shift = self._gdk().KEY_Shift_L
                 self._portal.key(shift, 1, job)
                 self._portal.key(shift, 0, None)
                 job.sleep(0.1)
+            self._screens = screens
 
     @property
     def monitor(self):
         return self._portal.monitor
 
-    def picture(self, job):
+    def picture(self, job, patience=0.2):
         self.connect(job)
-        image = self._camera.picture(job)
+        image = self._camera.picture(job, patience)
         self._check(job)
         return image
 
@@ -163,7 +164,7 @@ class Desktop:
             pointer = self.look(job).pointer
             # The report may lag a few steps behind, but it has to be on the way.
             if min(math.dist(pointer, place) for place in sent[-6:]) > 30:
-                raise Stop("The user moved the mouse.")
+                raise Taken("The user moved the mouse.")
         return sent[-1]
 
     def _at_pointer(self, job, point, guard):
@@ -177,7 +178,7 @@ class Desktop:
         except Stop:
             self._check(job)
             if deadline.left <= 0:
-                raise Stop("The user moved the mouse.") from None
+                raise Taken("The user moved the mouse.") from None
             raise
         guard(scene, "during")
         self._check(job)

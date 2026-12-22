@@ -9,13 +9,14 @@ import threading
 import unittest
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from PIL import Image
 
 from skytux import __main__, consent
 from skytux.mcp import Server, session_lock
-from skytux.model import Rect, Scene, Stop, Window
+from skytux.model import Rect, Scene, Stop, Taken, Window
 from skytux.pilot import Pilot
 from skytux.policy import Policy, read_shortcuts, tier
 from skytux.view import render, same_sample, stability_sample
@@ -271,7 +272,7 @@ class Desktop:
         self.open_hook()
         return (name,)
 
-    def picture(self, job):
+    def picture(self, job, patience=0.2):
         self.trace.append("picture")
         shade = self.picture_hook() if self.picture_hook else 230
         return Image.new("RGB", (100, 80), (shade,) * 3)
@@ -840,6 +841,304 @@ class PilotTests(unittest.TestCase):
         start = self.clock.now
         self.pilot.act(self.clock, image, [{"do": "wait", "ms": 5000}])
         self.assertGreaterEqual(self.clock.now - start, 5)
+
+    def test_unseen_steps_are_limited(self):
+        def key(name):
+            return {"do": "key", "key": name}
+
+        text, wait = {"do": "type", "text": "a"}, {"do": "wait_stable"}
+        policy = rule()
+        for app, steps in (("Editor", [key("Page_Down"), wait, key("End")]), ("Editor", [wait]),
+                           ("brave-browser", [key("ctrl+t"), text, key("Return"), wait]),
+                           ("org.mozilla.firefox", [key("ctrl+T"), wait, text, key("Enter")]),
+                           ("brave-browser", [key("ctrl+t")]), ("org.kde.konsole", [wait])):
+            policy.check_unseen(app, steps)
+        click = {"do": "click", "x": 1, "y": 1}
+        for app, steps in (("Editor", [key("ctrl+t"), text]), ("Editor", [text]), ("Editor", [key("Return")]),
+                           ("brave-browser", [text, key("Return")]), ("brave-browser", [key("ctrl+l"), text]),
+                           ("brave-browser", [key("ctrl+t"), text, key("Tab")]),
+                           ("brave-browser", [key("ctrl+t"), text, click]),
+                           ("brave-browser", [key("ctrl+t"), text, key("Return"), wait, text]),
+                           ("brave-browser", [key("ctrl+t"), text, key("Return"), key("Return")]),
+                           ("org.kde.konsole", [key("Page_Up")]), ("Editor", [click]),
+                           ("brave-chat-default", [key("ctrl+t"), text]), ("Editor", [key("shift+Home")])):
+            with self.subTest(app=app, steps=steps), self.assertRaisesRegex(Stop, "Take a screenshot"):
+                policy.check_unseen(app, steps)
+
+    def test_browser_goes_to_a_page_without_a_screenshot_first(self):
+        browser = replace(TARGET, app="brave-browser")
+        self.pilot.policy.allowed_apps.add("brave-browser")
+        steps = [{"do": "key", "key": "ctrl+t"}, {"do": "type", "text": "a"}, {"do": "key", "key": "Return"}]
+        self.desktop.windows, self.desktop.active = (browser, OTHER), OTHER.id
+        result = self.pilot.act_unseen(self.clock, "brave", steps)
+        self.assertEqual(json.loads(result[0]["text"])["window"], browser.id)
+        self.assertLess(self.desktop.trace.index("connect"), self.desktop.trace.index("show"))
+        dialog = replace(browser, id="dialog", parent=browser.id)
+        self.desktop.windows, self.desktop.active = (browser, dialog), dialog.id
+        self.desktop.show = lambda *_: None
+        sent = []
+        self.desktop.type = lambda job, text, guard: (guard(self.desktop.look(job), "before"), sent.append(text))
+        for window in ("brave", dialog.id):
+            with self.subTest(window=window), self.assertRaisesRegex(Stop, "dialog is open"):
+                self.pilot.act_unseen(self.clock, window, steps)
+        self.desktop.windows, self.desktop.active = (browser,), browser.id
+
+        def press(job, key, guard):  # the dialog opens right after the first key
+            guard(self.desktop.look(job), "before")
+            self.desktop.windows, self.desktop.active = (browser, dialog), dialog.id
+
+        self.desktop.press = press
+        with self.assertRaisesRegex(Stop, "step 2 of 3.*dialog is open"):
+            self.pilot.act_unseen(self.clock, "brave", steps)
+        self.assertEqual(sent, [])
+
+    def test_text_waits_for_the_new_tab(self):
+        browser = replace(TARGET, app="brave-browser")
+        chat = replace(browser, id="chat")
+        self.pilot.policy.allowed_apps.add("brave-browser")
+        steps = [{"do": "key", "key": "ctrl+t"}, {"do": "type", "text": "a"}, {"do": "key", "key": "Return"}]
+        sent = []
+        look = self.desktop.look
+
+        def later(job):
+            if pressed and self.clock.now - pressed[0] >= 0.15:
+                change()
+            return look(job)
+
+        def new_tab():
+            self.desktop.windows = (browser, replace(chat, title="New Tab"))
+
+        def new_window():
+            self.desktop.active = browser.id
+
+        self.desktop.look = later
+        self.desktop.press = lambda job, key, guard: (guard(look(job), "before"), pressed.append(self.clock.now))
+        self.desktop.type = lambda job, text, guard: (guard(later(job), "before"), sent.append(self.clock.now - pressed[0]))
+        for change, arrives in ((new_tab, True), (new_window, False)):
+            pressed = []
+            self.desktop.windows, self.desktop.active = (browser, chat), chat.id
+            with self.subTest(arrives=arrives):
+                if arrives:
+                    self.pilot.act_unseen(self.clock, chat.id, steps)
+                    self.assertTrue(0.15 <= sent.pop() < 0.4)
+                else:
+                    with self.assertRaisesRegex(Stop, "step 2 of 3"):
+                        self.pilot.act_unseen(self.clock, chat.id, steps)
+                    self.assertEqual(sent, [])
+        pressed = []
+        self.desktop.windows, self.desktop.active = (browser, replace(browser, id="menu", popup=True)), browser.id
+        with self.assertRaisesRegex(Stop, "menu is open"):
+            self.pilot.act_unseen(self.clock, browser.id, steps)
+        self.assertEqual(pressed, [])
+
+    def test_answer_counts_even_if_the_desktop_does_not_reply(self):
+        self.desktop.windows = (TARGET, OTHER)
+        look = self.desktop.look
+
+        def lost(*_):
+            raise Stop("The monitor layout changed.")
+
+        def ask(*args):
+            self.desktop.look = lost
+            return "no"
+
+        self.consent.ask = ask
+        with self.assertRaisesRegex(Stop, "did not allow"):
+            self.pilot.screenshot(self.clock, OTHER.id)
+        self.desktop.look = look
+        with self.assertRaisesRegex(Stop, "just refused"):
+            self.pilot.screenshot(self.clock, OTHER.id)
+
+    def test_answer_to_the_sharing_dialog_is_not_pointing(self):
+        def connect(job):
+            self.desktop.pointer = (40, 40)
+
+        self.desktop.connect = connect
+        self.shot()
+        self.assertNotIn("pointer", json.loads(self.pilot.screenshot(self.clock, TARGET.id)[0]["text"]))
+
+    def test_text_cursor_in_the_address_bar_is_not_a_loading_page(self):
+        self.pilot.policy.allowed_apps.add("brave-browser")
+        self.desktop.windows = (replace(TARGET, app="brave-browser"),)
+        start = self.clock.now
+
+        def picture(job, patience=0.2):
+            image = Image.new("RGB", (100, 80), (230,) * 3)
+            if int((self.clock.now - start) / 0.11) % 2:
+                image.paste((0, 0, 0), (30, 5, 32, 20))
+            return image
+
+        self.desktop.picture = picture
+        for step in ({"do": "type", "text": "a"}, {"do": "key", "key": "Return"}):
+            image = self.shot()
+            begun = self.clock.now
+            self.pilot.act(self.clock, image, [step, {"do": "wait_stable"}])
+            self.assertLess(self.clock.now - begun, 4)
+
+    def test_unseen_steps_need_permission_and_no_terminal(self):
+        down = [{"do": "key", "key": "Page_Down"}]
+        self.desktop.windows = (TARGET, OTHER, replace(OTHER, id="three", app="org.kde.konsole"))
+        self.pilot.policy.allowed_apps.add("org.kde.konsole")
+        with self.assertRaisesRegex(Stop, "Take a screenshot"):
+            self.pilot.act_unseen(self.clock, "konsole", down)
+        with self.assertRaisesRegex(Stop, "did not allow"):
+            self.pilot.act_unseen(self.clock, "other", down)
+        self.assertEqual(self.consent.asked, [("Other", "plain", down)])
+        self.assertEqual(self.desktop.trace, [])
+
+    def test_pointer_is_reported_where_the_user_put_it(self):
+        def shown(window=TARGET.id):
+            return json.loads(self.pilot.screenshot(self.clock, window)[0]["text"]).get("pointer")
+
+        def rows():
+            return [row["id"] for row in json.loads(self.pilot.windows(self.clock)[0]["text"]) if row.get("pointer")]
+
+        self.desktop.windows = (TARGET, OTHER)
+        self.desktop.pointer = (7, 9)
+        self.assertEqual((shown(), shown(None), rows()), ([7, 9], [7, 9], [TARGET.id]))
+        self.pilot.act(self.clock, self.shot(), [{"do": "click", "x": 4, "y": 4}])
+        self.assertEqual((shown(), rows()), (None, []))  # the assistant left it there
+        self.desktop.pointer = (35, 25)  # over a window that is not allowed
+        self.assertEqual((shown(), shown(None), rows()), (None, None, [OTHER.id]))
+        self.desktop.pointer = (31, 21)
+        self.desktop.active, self.consent.answer = OTHER.id, "app"
+        self.assertIsNone(shown(OTHER.id))  # it rests where the question was answered
+        self.assertIsNone(shown(OTHER.id))
+        self.desktop.pointer = (36, 21)
+        self.assertEqual(shown(OTHER.id), [6, 1])
+
+    def test_pointer_the_user_moved_during_an_action_is_theirs(self):
+        def shown():
+            return json.loads(self.pilot.screenshot(self.clock, TARGET.id)[0]["text"]).get("pointer")
+
+        click = {"do": "click", "x": 4, "y": 4}
+        image = self.shot()
+
+        def point_at_link():
+            self.desktop.pointer = (45, 45)
+            return 230
+
+        press = self.desktop.click
+
+        def clicked(*args):
+            press(*args)
+            self.desktop.picture_hook = point_at_link
+
+        self.desktop.click = clicked
+        self.pilot.act(self.clock, image, [click, {"do": "wait_stable"}])
+        self.assertEqual(shown(), [45, 45])
+        self.desktop.picture_hook = None
+
+        def taken(job, point, button, count, guard):
+            guard(self.desktop.look(job), "before")
+            self.desktop.pointer = (60, 40)
+            raise Taken("The user moved the mouse.")
+
+        self.desktop.click = taken
+        with self.assertRaisesRegex(Stop, "user moved"):
+            self.pilot.act(self.clock, image, [click])
+        self.assertEqual(shown(), [60, 40])
+
+        def halfway(job, point, button, count, guard):
+            guard(self.desktop.look(job), "before")
+            self.desktop.pointer = (20, 20)
+            raise Stop("Another window covers the input point.")
+
+        self.desktop.click = halfway
+        with self.assertRaisesRegex(Stop, "covers"):
+            self.pilot.act(self.clock, image, [click])
+        self.assertIsNone(shown())
+        self.desktop.pointer = (30, 30)
+        moved = replace(TARGET, frame=Rect(1, 0, 80, 60))
+        self.desktop.windows = (moved,)
+        with self.assertRaisesRegex(Stop, "window moved"):
+            self.pilot.act(self.clock, image, [click])
+        self.assertEqual(shown(), [29, 30])
+
+    def test_window_that_moves_during_a_lone_wait_is_followed(self):
+        image = self.shot()
+
+        def move():
+            self.desktop.windows = (replace(TARGET, frame=Rect(0, 0, 90, 60)),)
+            return 230
+
+        self.desktop.picture_hook = move
+        result = self.pilot.act(self.clock, image, [{"do": "wait_stable"}])
+        self.assertEqual(json.loads(result[0]["text"])["width"], 90)
+
+    def test_act_needs_exactly_one_of_image_and_window(self):
+        server = Server(lambda: self.desktop, self.pilot.policy, None, None)
+        server._pilot = SimpleNamespace(desktop=self.desktop, act=lambda job, image, steps: ("seen", image),
+                                        act_unseen=lambda job, window, steps: ("unseen", window))
+        for args, result in (({"image": "a"}, ("seen", "a")), ({"window": "b"}, ("unseen", "b")),
+                             ({"image": "a", "window": "b"}, None), ({}, None)):
+            call = {"name": "act", "arguments": args | {"steps": []}}
+            with self.subTest(args=args):
+                self.assertTrue(server._valid_call(call))
+                if result is None:
+                    with self.assertRaisesRegex(Stop, "either image or window"):
+                        server._run_tool(call, self.clock)
+                else:
+                    self.assertEqual(server._run_tool(call, self.clock), result)
+        for args in ({"image": 1, "steps": []}, {"image": "a"}, {"image": "a", "steps": [], "other": 1}):
+            self.assertFalse(server._valid_call({"name": "act", "arguments": args}))
+
+    def test_settled_frame_is_the_result(self):
+        steps = [{"do": "click", "x": 4, "y": 4}, {"do": "wait_stable"}]
+        image = self.shot()
+        shades = []
+        taken = []  # pictures after the wait had ended
+
+        def shade():
+            shades.append(1)
+            taken.extend([1] if self.pilot._settled else [])
+            return 40 + 10 * min(len(shades), 3)
+
+        self.desktop.picture_hook = shade
+        result = self.pilot.act(self.clock, image, steps)
+        settled = self.pilot._settled
+        self.assertIsNotNone(settled)
+        self.assertEqual(taken, [])
+        picture = Image.open(io.BytesIO(base64.b64decode(result[1]["data"])))
+        self.assertEqual(picture.tobytes(), settled[1].tobytes())
+        self.assertIn(json.loads(result[0]["text"])["image"], self.pilot.shots)
+        image = self.shot()
+        shades.clear()
+        look, late, used = self.desktop.look, [], []
+
+        def change(job):  # a window that is not allowed opens just as the wait ends
+            if len(shades) > 2 and self.pilot._settled and not late:
+                used.append(len(shades))
+                self.desktop.windows = (TARGET, OTHER)
+                late.append(1)
+            return look(job)
+
+        self.desktop.look = change
+        result = self.pilot.act(self.clock, image, steps)
+        self.assertTrue(late)
+        self.assertGreater(len(shades), used[0])
+        picture = Image.open(io.BytesIO(base64.b64decode(result[1]["data"])))
+        self.assertEqual(picture.getpixel((35, 25)), (0, 0, 0))
+
+    def test_browser_page_is_awaited_while_the_tab_icon_turns(self):
+        def picture(job, patience=0.2):
+            age = self.clock.now - start
+            image = Image.new("RGB", (100, 80), (40 if age < 0.2 else 90 if age < loaded else 230,) * 3)
+            if age < loaded:
+                image.paste((255, 0, 0), (int(age * 50) % 60, 2, int(age * 50) % 60 + 3, 5))
+            return image
+
+        steps = [{"do": "key", "key": "Return"}, {"do": "wait_stable"}]
+        self.pilot.policy.allowed_apps.add("brave-browser")
+        for app, loaded, low, high in (("brave-browser", 3, 3, 4), ("brave-browser", 99, 4.4, 5.2), ("Editor", 3, 1, 3)):
+            with self.subTest(app=app, loaded=loaded):
+                self.desktop.windows = (replace(TARGET, app=app),)
+                start = self.clock.now
+                self.desktop.picture = picture
+                image = self.shot()
+                start = self.clock.now
+                self.pilot.act(self.clock, image, steps)
+                self.assertTrue(low < self.clock.now - start < high, self.clock.now - start)
 
     def test_wait_between_inputs_is_kept_in_full(self):
         image = self.shot()

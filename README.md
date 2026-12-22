@@ -96,11 +96,15 @@ rm -r ~/.local/share/gnome-shell/extensions/skytux@yusuf-yonturk.github.io   # G
 
 ## Tools
 
-- `windows` lists the open windows and their permissions. It shows titles only for allowed applications.
+- `windows` lists the open windows and their permissions. It shows titles only for allowed applications, and says which
+  window your mouse is over.
 - `open` starts an installed application, or brings it to the front. It needs a systemd user session.
-- `screenshot` returns one window, or the whole monitor with everything you have not allowed painted black.
+- `screenshot` returns one window, or the whole monitor with everything you have not allowed painted black. If you put
+  your mouse on something in it, the assistant learns where, so you can say "click this".
 - `act` runs up to 30 steps (`click`, `drag`, `scroll`, `type`, `key`, `wait`, `wait_stable`) and returns a new picture.
-  Before each step it checks that the window is still in front and has not moved.
+  Before each step it checks that the window is still in front and has not moved. In an allowed application the assistant
+  can press Page Up, Page Down, Home and End without taking a picture first, and in a browser it can open a page in a new
+  tab. In terminals, code editors, file managers and system settings it always has to look first.
 
 ## How it works
 

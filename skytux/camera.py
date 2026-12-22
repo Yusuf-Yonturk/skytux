@@ -43,7 +43,8 @@ class Camera:
     def _pull(self, seconds):
         return self._sink.emit("try-pull-sample", max(0, int(seconds * self._gst.SECOND)))
 
-    def picture(self, job):
+    def picture(self, job, patience=0.2):
+        """The screen as it is now. Nothing arrives while it does not change, so after patience the last frame counts."""
         job.check()
         opening = self._pipeline is None
         if opening:
@@ -53,7 +54,7 @@ class Camera:
                 job.check()
                 self._last = sample
 
-        until = time.monotonic() + (1 if opening else 0.2)
+        until = time.monotonic() + (1 if opening else patience)
         while (left := until - time.monotonic()) > 0:
             job.check()
             if (sample := self._pull(min(left, job.left, 0.025))) is not None:

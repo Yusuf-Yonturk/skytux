@@ -108,6 +108,7 @@ def ask(job, window, tier, steps=None, raise_window=lambda: None):
     box.set_spacing(12)
     box.set_border_width(18)
     app, title = _plain(window.app, 60), _plain(window.title, 80)
+    title = title or app  # GNOME tells titles only while the screen is shared
     action = words["look"].format(title=title) if steps is None else words["steps"].format(count=len(steps), title=title)
     question = Gtk.Label(wrap=True, max_width_chars=60, xalign=0)
     question.set_markup(f"<b>{GLib.markup_escape_text(words['question'].format(app=app))}</b>")
