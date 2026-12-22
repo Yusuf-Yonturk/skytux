@@ -49,6 +49,16 @@ class _TargetClosed(Stop):
     """Another picture of the same window would not help."""
 
 
+class _TargetMoved(Stop):
+    pass
+
+
+def _name_parts(name):
+    """An application may call itself org.kde.kwrite in one place and kwrite in another."""
+    name = name.casefold()
+    return {name, name.rsplit(".", 1)[-1]} - {""}
+
+
 class Pilot:
     def __init__(self, desktop, policy, consent=consent):
         self.desktop = desktop
@@ -71,7 +81,7 @@ class Pilot:
         if not policy.allows(window):
             if time.monotonic() < policy.refused.get(app, 0):
                 raise Stop("The user has just refused this application.")
-            answer = self._consent.ask(job, window, kind, steps)
+            answer = self._consent.ask(job, window, kind, steps, lambda: self.desktop.raise_own(job))
             if answer not in ("now", "app", "all"):
                 policy.refused[app] = time.monotonic() + 60
                 raise Stop("The user did not allow this application. Do not try another way.")
@@ -134,6 +144,46 @@ class Pilot:
             windows.append(row)
         return [_text(json.dumps(windows, ensure_ascii=True))]
 
+    def open(self, job, app):
+        self._unlocked(job)
+        scene = self._look(job)
+        before, active = {window.id for window in scene.windows}, scene.active
+        names = {part for name in self.desktop.open(job, app) for part in _name_parts(name)}
+        start = time.monotonic()
+        prompt = False
+        while (age := time.monotonic() - start) < 10:
+            job.sleep(0.1)
+            scene = self._look(job)
+            windows = [w for w in scene.windows if not w.popup and w.parent is None and not is_shell(w)]
+            prompt = prompt or any(w.shown and w.id not in before and tier(w.app) == "never" for w in windows)
+            windows = [w for w in windows if tier(w.app) != "never"]
+            new = [w for w in windows if w.shown and w.id not in before]
+            own = [w for w in windows if names & _name_parts(w.app)]
+            found = next((w for w in reversed(new) if w in own), None)
+            if found is None and new and age >= 1.5:
+                found = new[-1]  # not every application reports the name in its desktop file
+            if found is None:
+                # Many applications that are already running only bring their window to the front.
+                old = [w for w in own if w.id in before]
+                front = next((w for w in old if w.id == scene.active), None)
+                if front is not None and (front.id != active or age >= 1.5):
+                    found = front
+                elif old and age >= 3:
+                    found = old[-1]
+            if found is None:
+                continue
+            try:
+                self.desktop.show(job, found.id)
+            except Stop:
+                job.check()  # a splash screen may not take the focus, or be gone already
+                continue
+            if self.policy.allows(found):
+                return self._screenshot(job, found.id)
+            return [_text("Its window is open."), *self.windows(job)]
+        text = ("A window you may not use has appeared. The user may have to answer it first." if prompt
+                else "It was started, but no window of it has appeared yet.")
+        return [_text(text), *self.windows(job)]
+
     def _visible(self, window, target, scene):
         return self.policy.allows(window) if target is None else self.policy.belongs(window, target, scene)
 
@@ -162,8 +212,10 @@ class Pilot:
             current = None
             if target is not None:
                 current = self._window(before, target.id, target)
-                if not current.shown or (fixed and target.frame != current.frame):
-                    raise Stop("The target window was hidden or moved.")
+                if not current.shown:
+                    raise Stop("The target window was hidden.")
+                if fixed and target.frame != current.frame:
+                    raise _TargetMoved("The target window moved.")
             if guard is not None:
                 guard(before, "before")
             image = self.desktop.picture(job)
@@ -177,7 +229,7 @@ class Pilot:
                     raise Stop("The target window was hidden.")
                 if current.frame != later.frame:
                     if fixed:
-                        raise Stop("The target window moved.")
+                        raise _TargetMoved("The target window moved.")
                     continue
             if guard is not None:
                 guard(after, "before")
@@ -201,11 +253,23 @@ class Pilot:
         self._unlocked(job)
         if window is None:
             return self._screenshot(job, None)
-        found = self._look(job).window(window)
-        if found is None:
-            raise _TargetClosed("The target window closed.")
+        found = self._find(self._look(job), window)
         with self._permission(job, found):
-            return self._screenshot(job, window)
+            return self._screenshot(job, found.id)
+
+    def _find(self, scene, name):
+        """The window with this id, or else the frontmost one of the application with this name."""
+        exact = scene.window(name)
+        if exact is not None:
+            return exact
+        wanted = name.strip().casefold()
+        named = [w for w in scene.windows if not w.popup and w.parent is None and not is_shell(w)
+                 and wanted and wanted in w.app.casefold()]
+        if not named:
+            raise _TargetClosed("There is no such window. Call windows, or open to start an application.")
+        if len({w.app for w in named}) > 1:
+            raise Stop("Several applications match. Call windows and use an id.")
+        return max(enumerate(named), key=lambda entry: (entry[1].id == scene.active, entry[1].shown, entry[0]))[1]
 
     def _screenshot(self, job, window):
         self.desktop.connect(job)
@@ -244,8 +308,10 @@ class Pilot:
         if scene.effects & _DISPLACED:
             raise Stop("The desktop is showing a window switcher.")
         current = self._window(scene, target.id, target)
-        if not current.shown or current.frame != target.frame:
-            raise Stop("The target window was hidden or moved.")
+        if not current.shown:
+            raise Stop("The target window was hidden.")
+        if current.frame != target.frame:
+            raise _TargetMoved("The target window moved.")
         if not self.policy.belongs(scene.window(scene.active), current, scene):
             if scene.owns(current.id, scene.active):
                 raise Stop("A dialog you may not use is open over this window. Ask the user to answer it.")
@@ -264,6 +330,7 @@ class Pilot:
         return stability_sample(image, mask)
 
     def _wait_stable(self, job, target, guard, baseline, ms, since, pace):
+        """Wait until the window has changed and settled. Returns whether it has changed at all."""
         least, patience, moving = pace
         start = time.monotonic()
         deadline = start + ms / 1000
@@ -272,16 +339,18 @@ class Pilot:
             reaction = time.monotonic()
         else:
             reaction = None
+        changed = reaction is not None
         previous = baseline
         still = start if reaction is None else reaction
         while time.monotonic() < deadline:
             job.sleep(min(0.1, max(0, deadline - time.monotonic())))
             if time.monotonic() >= deadline:
-                return
+                break
             current = self._sample(job, target, guard)
             now = time.monotonic()
             if reaction is None:
-                if same_sample(baseline, current) and now - since < patience:
+                changed = not same_sample(baseline, current)
+                if not changed and now - since < patience:
                     continue
                 reaction = still = now
                 previous = current
@@ -289,8 +358,26 @@ class Pilot:
             if not same_sample(previous, current):
                 still = now
                 previous = current
+                changed = True
             if (now - still >= 0.35 and now - since >= least) or now - reaction >= moving:
-                return
+                break
+        return changed
+
+    def _settle(self, job, target, guard, baseline, ms, since, pace, follow):
+        """Wait for the result of the last input. With follow, the window may move or change its size meanwhile."""
+        deadline = time.monotonic() + ms / 1000
+        while True:
+            try:
+                return self._wait_stable(job, target(), guard, baseline, ms, since, pace)
+            except _TargetMoved:
+                if follow is None:
+                    raise
+                follow()
+                baseline = None
+                ms = (deadline - time.monotonic()) * 1000
+                if ms <= 0:
+                    return True
+                job.sleep(0.05)
 
     def act(self, job, image, steps):
         shot = self.shots.get(image)
@@ -329,19 +416,34 @@ class Pilot:
                 self._unlocked(job)
 
                 # With no input left, a moving mouse is no reason to withhold the result.
-                expected = pointer if any(s["do"] in _INPUT for s in steps[i - 1:]) else None
+                more = any(s["do"] in _INPUT for s in steps[i - 1:])
+                expected = pointer if more else None
 
                 def guard(scene, phase):
                     job.check()
                     self._guard(scene, phase, target, expected, command, point, end)
 
-                guard(self._look(job), "before")
+                def follow():
+                    nonlocal target
+                    target = self._window(self._look(job), target.id, target)
+
+                try:
+                    guard(self._look(job), "before")
+                except _TargetMoved:
+                    if more:
+                        raise  # the coordinates of the remaining steps are wrong now
+                    follow()
+                    baseline = None
+                except _TargetClosed:
+                    if more:
+                        raise
+                    break  # nothing is left to send, so what took its place is the result
                 if command in _INPUT:
                     baseline = None
                     for upcoming in steps[i:]:
                         if upcoming["do"] in _INPUT:
                             break
-                        if upcoming["do"] == "wait_stable":
+                        if upcoming["do"] == "wait_stable" or not any(s["do"] in _INPUT for s in steps[i:]):
                             baseline = self._sample(job, target, guard)
                             break
 
@@ -358,14 +460,21 @@ class Pilot:
                     since = time.monotonic()
                     pace = (_LOADING if command == "key" and step["key"].casefold() in ("return", "enter")
                             else _CLICKED if command == "click" else _OTHER)
-                elif command == "wait":
-                    job.sleep(step["ms"] / 1000)
+                elif command == "wait" and (more or not any(s["do"] in _INPUT for s in steps[:i])):
+                    job.sleep(step["ms"] / 1000)  # whether the next input can go out early, only the caller knows
                 else:
                     if not any(s["do"] in _INPUT for s in steps[:i]):
                         baseline = self._sample(job, target, guard)
                         since, pace = time.monotonic(), _AGAIN
-                    self._wait_stable(job, target, guard, baseline, step.get("ms", 8000), since, pace)
-                    baseline = None
+                    try:
+                        changed = self._settle(job, lambda: target, guard, baseline, step.get("ms", 8000), since, pace,
+                                               None if more else follow)
+                    except _TargetClosed:
+                        if more:
+                            raise
+                        break
+                    if changed or command == "wait_stable":
+                        baseline = None
         except Stop as error:
             detail = " The step may have partially executed." if partial else ""
             advice = ("Call windows to see what is open now." if isinstance(error, _TargetClosed)
@@ -375,11 +484,23 @@ class Pilot:
         try:
             if command in _INPUT:
                 job.sleep(0.25)  # for the menu or text it brings up
-            return self._image(job, target)
-        except _TargetClosed as error:
-            return [_text(f"{error} Call windows to see what is open now.")]
+            return self._outcome(job, target)
         except Stop as error:
             raise Stop(f"All {n} steps finished. {error} Take a new screenshot before going on.") from None
+
+    def _outcome(self, job, target):
+        """A picture of the window, or of the one it opened or left behind, so that nobody has to go looking for it."""
+        scene = self._look(job)
+        now, active = scene.window(target.id), scene.window(scene.active)
+        if active is not None and active.id != target.id and not active.popup and self.policy.allows(active):
+            inside = now is not None and all(map(now.frame.contains, (
+                (active.frame.x, active.frame.y),
+                (active.frame.x + active.frame.width - 1, active.frame.y + active.frame.height - 1))))
+            if now is None or (active.pid == target.pid and not (inside and scene.owns(target.id, active.id))):
+                return self._image(job, active)
+        if now is not None and now.shown and self.policy.belongs(active, now, scene):
+            return self._image(job, target)
+        return [_text("The window closed or another one is in front. These are open now."), *self.windows(job)]
 
     def _input(self, job, step, point, end, guard):
         command = step["do"]

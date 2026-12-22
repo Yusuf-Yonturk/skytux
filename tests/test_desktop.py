@@ -1,4 +1,5 @@
 import json
+import math
 import os
 import queue
 import stat
@@ -11,8 +12,10 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from skytux import apps
 from skytux.camera import Camera
 from skytux.desktop import Desktop
+from skytux.gnome import Gnome
 from skytux.keys import parse
 from skytux.kwin import KWin
 from skytux.model import Job, Rect, Scene, Stop, Window
@@ -103,6 +106,7 @@ class FakeBus:
         self.calls = []
         self.subscriptions = {}
         self.denied = False
+        self.devices = 3
         self.reply = True
         self.checked_replies = []
         self.closed_event = threading.Event()
@@ -174,7 +178,7 @@ class FakeBus:
                 self.session_path = f"/org/freedesktop/portal/desktop/session/1_12/{token}"
             result = {
                 "CreateSession": {"session_handle": self.session_path},
-                "Start": {"streams": [(7, {"position": (-1700, 100), "size": (2048, 1152)})],
+                "Start": {"devices": self.devices, "streams": [(7, {"position": (-1700, 100), "size": (2048, 1152)})],
                           "restore_token": "new-token"},
             }.get(method, {})
             status = 1 if self.denied and method == "Start" else 0
@@ -212,6 +216,145 @@ class KWinTests(unittest.TestCase):
         self.assertEqual(bus.calls[-1][3], "unloadScript")
         self.assertFalse(Path(bus.script_file).exists())
         self.assertIsNone(bus.reply_method)
+
+
+class GnomeTests(unittest.TestCase):
+    def setUp(self):
+        self.scene = {"windows": [{"id": "5", "app": "org.gnome.Nautilus", "title": "Home", "pid": 7,
+                                   "frame": [1, 2, 3, 4], "shown": True, "popup": False, "parent": None, "opacity": 1}],
+                      "screens": [[0, 0, 9, 9]], "active": "5", "pointer": [3, 4], "effects": ["overview"]}
+        self.replies = {"Look": json.dumps(self.scene), "Activate": True, "Type": "done", "Locked": False}
+        self.calls = []
+
+        def call(*args):
+            self.calls.append(args[:6])
+            reply = self.replies[args[3]]
+            if isinstance(reply, Exception):
+                raise reply
+            return (reply,)
+
+        bus = FakeBus()
+        bus.call = call
+        self.gnome = Gnome(bus)
+
+    def test_scene_comes_from_the_shell_itself(self):
+        scene = self.gnome.look(Job())
+        self.assertEqual(scene.windows, (Window("5", "org.gnome.Nautilus", "Home", 7, Rect(1, 2, 3, 4), True, opacity=1),))
+        self.assertEqual((scene.active, scene.pointer, scene.screens, scene.effects),
+                         ("5", (3, 4), (Rect(0, 0, 9, 9),), {"overview"}))
+        self.assertEqual(self.calls[0][0], "org.gnome.Shell")
+        self.gnome.activate(Job(), "5")
+        self.assertEqual(self.calls[-1][3:], ("Activate", "(s)", ("5",)))
+        self.assertFalse(self.gnome.locked(Job()))
+
+    def test_text_goes_to_the_field_or_falls_back_to_keys(self):
+        keys, seen = [], []
+        portal = SimpleNamespace(usable=True, connect=lambda job: None, key=lambda code, state, job: keys.append(state))
+        desktop = Desktop(shell=self.gnome, portal=portal, camera=SimpleNamespace(rest=lambda: None))
+        desktop.type(Job(), "şğ", lambda scene, phase: seen.append(phase))
+        self.assertEqual((self.calls[-2][3:], keys, seen), (("Type", "(ss)", ("şğ", "5")), [1, 0], ["before", "during"]))
+        keys.clear()  # the first key only wakes GNOME's keyboard
+        self.replies["Type"] = "keys"
+        desktop.type(Job(), "ab", lambda *_: None)
+        self.assertEqual(keys, [1, 0, 1, 0])
+
+        def moved(*_):
+            raise Stop("moved")
+
+        self.calls.clear()
+        with self.assertRaisesRegex(Stop, "moved"):
+            desktop.type(Job(), "ab", moved)
+        self.assertNotIn("Type", [call[3] for call in self.calls])
+        keys.clear()
+        self.replies["Type"] = "moved"
+        with self.assertRaisesRegex(Stop, "moved to another window"):
+            desktop.type(Job(), "ab", lambda *_: None)
+        self.assertEqual(keys, [])
+
+    def test_window_is_checked_after_the_focus_had_time_to_move(self):
+        portal = SimpleNamespace(usable=True, connect=lambda job: None, key=lambda *_: None)
+        desktop = Desktop(shell=self.gnome, portal=portal, camera=SimpleNamespace(rest=lambda: None))
+        desktop.connect(Job())
+        times = []
+        start = time.monotonic()
+        desktop.type(Job(), "ab", lambda scene, phase: times.append(time.monotonic() - start))
+        self.assertGreaterEqual(times[0], 0.1)
+
+    def test_missing_extension_closed_window_and_bad_answer(self):
+        self.replies["Look"] = BusError("org.freedesktop.DBus.Error.UnknownMethod")
+        with self.assertRaisesRegex(Stop, "extension is not running"):
+            self.gnome.look(Job())
+        self.replies.update(Look="{", Activate=False, Locked=BusError("org.freedesktop.DBus.Error.NoReply"))
+        for action in (lambda: self.gnome.look(Job()), lambda: self.gnome.activate(Job(), "5"),
+                       lambda: self.gnome.locked(Job())):
+            with self.assertRaises(Stop):
+                action()
+
+
+class AppTests(unittest.TestCase):
+    def info(self, program, **changes):
+        values = {"id": f"{program}.desktop", "startup_wm_class": None, "executable": f"/usr/bin/{program}", "name": program.title(),
+                  "display_name": program.title(), "commandline": f"{program} --new %U", "string": "", "filename": None} | changes
+        return SimpleNamespace(should_show=lambda: True, get_boolean=lambda key: values.get(key, False),
+                               **{f"get_{key}": (lambda *_, value=value: value) for key, value in values.items()})
+
+    def find(self, name, *infos):
+        from gi.repository import Gio
+
+        with patch.object(Gio.AppInfo, "get_all", return_value=list(infos)):
+            return apps.find(name)
+
+    def test_find(self):
+        writer, viewer = self.info("writer"), self.info("viewer")
+        self.assertIs(self.find("Writer", writer, viewer), writer)
+        self.assertIs(self.find("view", writer, viewer), viewer)
+        self.assertIs(self.find("writer", writer, self.info("writer-pro")), writer)
+        for name, message in (("er", "Several.*viewer, writer"), ("other", "No installed"), (" ", "Which")):
+            with self.assertRaisesRegex(Stop, message):
+                self.find(name, writer, viewer)
+        steam, game = self.info("steam"), self.info("Half-Life", executable="/usr/bin/steam")
+        self.assertIs(self.find("steam", game, steam), steam)
+        fox, flat = self.info("firefox"), self.info("org.mozilla.firefox", name="Firefox", display_name="Firefox")
+        with self.assertRaisesRegex(Stop, "names: firefox, org.mozilla.firefox"):
+            self.find("fire", fox, flat)
+        self.assertIs(self.find("firefox", fox, flat), fox)
+        self.assertIs(self.find("org.mozilla.firefox.desktop", fox, flat), flat)
+        for blocked in (self.info("keepassxc"), self.info("x", startup_wm_class="claude")):
+            with self.assertRaisesRegex(Stop, "off limits"):
+                self.find(blocked.get_name(), blocked)
+
+    def test_start_runs_the_program_as_its_own_unit(self):
+        from gi.repository import GLib
+
+        calls = []
+        bus = SimpleNamespace(glib=GLib, call=lambda *args: calls.append(args))
+        apps.start(bus, Job(), self.info("app", commandline="env A=1 app --rate 100%% %U"))
+        self.assertEqual(calls[0][3], "StartTransientUnit")
+        name, mode, properties, _ = calls[0][5]
+        GLib.Variant(calls[0][4], calls[0][5])
+        (_, line, _), = dict(properties)["ExecStart"].unpack()
+        self.assertEqual(line, ["env", "A=1", "app", "--rate", "100%"])
+        self.assertEqual(dict(properties)["ExitType"].unpack(), "cgroup")
+        self.assertNotIn("WorkingDirectory", dict(properties))
+        calls.clear()
+        apps.start(bus, Job(), self.info("app", commandline="env --file=%f -t %c 'a$b' %%c %i", string="/some/where"))
+        properties = dict(calls[0][5][2])
+        (_, line, _), = properties["ExecStart"].unpack()
+        self.assertEqual(line, ["env", "--file=", "-t", "App", "a$$b", "%c"])
+        self.assertEqual(properties["WorkingDirectory"].unpack(), "-/some/where")
+        for bad in (self.info("app", Terminal=True), self.info("app", commandline="/missing/program")):
+            with self.assertRaises(Stop):
+                apps.start(bus, Job(), bad)
+        self.assertEqual(len(calls), 1)
+
+        def missing(*_):
+            raise BusError("org.freedesktop.DBus.Error.ServiceUnknown")
+
+        bus = SimpleNamespace(glib=SimpleNamespace(Error=BusError, Variant=GLib.Variant, shell_parse_argv=GLib.shell_parse_argv,
+                                                   find_program_in_path=GLib.find_program_in_path),
+                              gio=FakeBus().gio, call=missing)
+        with self.assertRaisesRegex(Stop, "needs a systemd user session"):
+            apps.start(bus, Job(), self.info("app", commandline="env"))
 
 
 class PortalTests(unittest.TestCase):
@@ -309,7 +452,7 @@ class PortalTests(unittest.TestCase):
                     raise BusError("NoReply")
             return ()
 
-        desktop = Desktop(kwin=SimpleNamespace(look=lambda job: Scene((), None, (0, 0)), locked=lambda job: False),
+        desktop = Desktop(shell=SimpleNamespace(look=lambda job: Scene((), None, (0, 0)), locked=lambda job: False),
                           portal=self.portal, camera=SimpleNamespace(rest=lambda: None))
         with patch.object(self.bus, "call", side_effect=call):
             with self.assertRaisesRegex(Stop, "was lost"):
@@ -324,6 +467,14 @@ class PortalTests(unittest.TestCase):
                 self.portal.move((-1675, 130), Job())
         self.assertFalse(self.portal.usable)
 
+    def test_screen_without_input_is_not_accepted(self):
+        del os.environ["SKYTUX_REMEMBER"]
+        self.bus.devices = 0
+        with self.assertRaisesRegex(Stop, "allow remote interaction"):
+            self.portal.connect(Job())
+        self.assertFalse(self.token.exists())
+        self.assertEqual(self.bus.calls[-1][3], "Close")
+
     def test_denial_closes_candidate_session(self):
         self.bus.denied = True
         with self.assertRaisesRegex(Stop, "declined or cancelled"):
@@ -335,6 +486,9 @@ class PortalTests(unittest.TestCase):
 
 
 class FakeDesktopBackend:
+    wheel = 10
+    relative = False
+
     def __init__(self):
         self.usable = True
         self.monitor = Rect(-1700, 100, 2048, 1152)
@@ -354,6 +508,10 @@ class FakeDesktopBackend:
         self.pointer = point
         self.record("move", point)
 
+    def move_by(self, distance, job):
+        self.pointer = tuple(a + b for a, b in zip(self.pointer, distance))
+        self.record("move_by", distance)
+
     def button(self, button, state, job):
         self.record("button", button, state)
 
@@ -371,7 +529,7 @@ class FakeDesktopBackend:
 class DesktopTests(unittest.TestCase):
     def setUp(self):
         self.backend = FakeDesktopBackend()
-        self.desktop = Desktop(kwin=self.backend, portal=self.backend)
+        self.desktop = Desktop(shell=self.backend, portal=self.backend)
         self.desktop._gdk = lambda: SimpleNamespace(keyval_from_name=lambda name: name, unicode_to_keyval=chr)
         self.start = (20, 160)
         self.end = (260, 400)
@@ -394,6 +552,36 @@ class DesktopTests(unittest.TestCase):
         with self.assertRaisesRegex(Stop, "The user moved the mouse."):
             self.desktop.click(Job(), self.start, "left", 2, self.guard)
         self.assertEqual(self.backend.events, [("move", self.start), ("button", 272, 1), ("button", 272, 0)])
+
+    def test_mouse_travels_to_a_distant_point(self):
+        start = time.monotonic()
+        self.desktop.click(Job(), (-1500, 900), "left", 1, self.guard)
+        self.assertLess(time.monotonic() - start, 0.6)
+        moves = [event[1] for event in self.backend.events if event[0] == "move"]
+        self.assertGreater(len(moves), 10)
+        self.assertEqual(moves[-1], (-1500, 900))
+        self.assertTrue(all(b[0] <= a[0] and b[1] >= a[1] for a, b in zip(moves, moves[1:])))
+
+    def test_user_can_grab_the_mouse_on_the_way(self):
+        def grab(_):
+            if len(self.backend.events) == 5:
+                self.backend.pointer = (300, 1000)
+
+        self.backend.after_event = grab
+        with self.assertRaisesRegex(Stop, "The user moved the mouse."):
+            self.desktop.click(Job(), (-1500, 900), "left", 1, self.guard)
+        self.assertEqual({event[0] for event in self.backend.events}, {"move"})
+        self.assertEqual(len(self.backend.events), 5)
+
+    def test_gnome_gets_relative_motion_and_single_wheel_steps(self):
+        self.backend.wheel, self.backend.relative = 1, True
+        for target in ((-1500, 900), (-1490, 905)):
+            self.desktop.scroll(Job(), target, "down", 3, self.guard)
+            self.assertLess(math.dist(self.backend.pointer, target), 0.01)
+            self.assertEqual(self.backend.events[-1], ("axis", 0, 3))
+        self.desktop.drag(Job(), (-1490, 905), (-1000, 500), self.guard)
+        self.assertLess(math.dist(self.backend.pointer, (-1000, 500)), 0.01)
+        self.assertNotIn("move", {event[0] for event in self.backend.events})
 
     def test_guard_rejection_before_any_initial_event(self):
         def deny(_scene, _phase):
@@ -439,6 +627,7 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(self.backend.events, [("move", self.start), ("axis", 0, -30)])
         self.assertEqual([phase for _, phase in self.guards], ["before", "during"])
 
+    @patch("skytux.desktop._RECHECK", 0)
     def test_typing_stops_mid_text_and_releases_held_character(self):
         def guard(scene, phase):
             self.guard(scene, phase)

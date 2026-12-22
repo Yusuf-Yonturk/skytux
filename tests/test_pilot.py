@@ -62,7 +62,7 @@ class PolicyTests(unittest.TestCase):
             "plain": ("brave-browser", "org.kde.okular", "org.kde.kwrite", "Footage", "vlc"),
             "risky": ("org.kde.konsole", "Alacritty", "org.wezfurlong.wezterm", "com.system76.CosmicTerm",
                      "code-oss", "qterminal", "cool-retro-term", "org.gnome.Builder", "org.kde.dolphin", "org.kde.kate", "Antigravity IDE", "systemsettings", "org.kde.krunner", "xterm", "gnome-terminal-server"),
-            "never": ("plasmashell", "kwalletd6", "org.kde.ksecretd", "org.kde.secretprompter", "ksshaskpass", "QtPass", "org.keepassxc.KeePassXC", "com.anthropic.Claude", "skytux",
+            "never": ("plasmashell", "kwalletd6", "org.kde.ksecretd", "gnome-shell", "org.gnome.Shell.Extensions", "org.kde.secretprompter", "ksshaskpass", "QtPass", "org.keepassxc.KeePassXC", "com.anthropic.Claude", "skytux",
                       "org.freedesktop.impl.portal.desktop.kde", "xdg-desktop-portal-gnome", "Proton Pass", "", " "),
         }.items():
             for name in names:
@@ -250,6 +250,8 @@ class Desktop:
         self.picture_hook = None
         self.during_hook = None
         self.effects = frozenset()
+        self.opens = ()
+        self.open_hook = lambda: None
 
     def look(self, job):
         job.check()
@@ -262,6 +264,12 @@ class Desktop:
         self.trace.append("show")
         self.windows = tuple(replace(w, shown=True) if w.id == window_id else w for w in self.windows)
         self.active = window_id
+
+    def open(self, job, name):
+        self.trace.append(("open", name))
+        self.windows += self.opens
+        self.open_hook()
+        return (name,)
 
     def picture(self, job):
         self.trace.append("picture")
@@ -310,7 +318,7 @@ class Consent:
         self.asked = []
         self.stored = set()
 
-    def ask(self, job, window, kind, steps):
+    def ask(self, job, window, kind, steps, raise_window):
         self.asked.append((window.app, kind, steps))
         return self.answer
 
@@ -357,6 +365,49 @@ class PilotTests(unittest.TestCase):
         later = Pilot(self.desktop, rule(), self.consent)
         later.screenshot(self.clock, OTHER.id)
         self.assertEqual(len(self.consent.asked), 1)
+
+    def test_open_waits_for_the_window(self):
+        self.desktop.opens = (OTHER,)
+        content = self.pilot.open(self.clock, "Other")
+        self.assertIn("is open", content[0]["text"])
+        self.assertEqual([row["permission"] for row in json.loads(content[1]["text"])], ["granted", "ask"])
+        self.assertEqual((self.desktop.trace, self.desktop.active), ([("open", "Other"), "show"], OTHER.id))
+
+    def test_open_when_nothing_or_only_a_password_prompt_appears(self):
+        self.assertIn("no window of it", self.pilot.open(self.clock, "Other")[0]["text"])
+        self.desktop.opens = (replace(OTHER, app="org.kde.kwalletd6"),)
+        self.assertIn("may not use", self.pilot.open(self.clock, "Other")[0]["text"])
+        self.assertNotIn("show", self.desktop.trace)
+
+    def test_open_uses_the_window_of_a_running_application(self):
+        editor = replace(TARGET, app="org.kde.editor")
+        self.pilot.policy.allowed_apps.add("org.kde.editor")
+        for active, hook, longest in ((OTHER.id, lambda: setattr(self.desktop, "active", editor.id), 1),
+                                      (editor.id, lambda: None, 3), (OTHER.id, lambda: None, 5)):
+            with self.subTest(active=active, longest=longest):
+                self.desktop.windows, self.desktop.active, self.desktop.open_hook = (editor, OTHER), active, hook
+                start = self.clock.now
+                result = self.pilot.open(self.clock, "editor")
+                self.assertEqual(json.loads(result[0]["text"])["window"], editor.id)
+                self.assertLess(self.clock.now - start, longest)
+
+    def test_open_prefers_the_right_window_and_survives_a_splash_screen(self):
+        editor, splash = replace(TARGET, id="main", app="org.kde.editor"), replace(OTHER, id="splash", app="editor")
+        self.pilot.policy.allowed_apps |= {"org.kde.editor", "other"}
+        self.desktop.opens = (editor, replace(OTHER, id="unrelated"))
+        self.assertEqual(json.loads(self.pilot.open(self.clock, "Editor")[0]["text"])["window"], "main")
+        self.desktop.windows, self.desktop.opens = (OTHER,), (splash,)
+        self.pilot._last_scene = None
+        show = self.desktop.show
+
+        def refuse(job, window_id):
+            if window_id == "splash":
+                self.desktop.windows = (OTHER, editor)
+                raise Stop("The window did not become visible and active.")
+            show(job, window_id)
+
+        self.desktop.show = refuse
+        self.assertEqual(json.loads(self.pilot.open(self.clock, "Editor")[0]["text"])["window"], "main")
 
     def test_refusal_shows_nothing_and_is_not_repeated_at_once(self):
         self.desktop.windows = (OTHER,)
@@ -549,8 +600,8 @@ class PilotTests(unittest.TestCase):
             (lambda: setattr(self.desktop, "active", OTHER.id), "lost focus"),
             (lambda: setattr(self.desktop, "is_locked", True), "screen is locked"),
             (lambda: setattr(self.desktop, "windows", (replace(TARGET, pid=44),)), "window closed"),
-            (lambda: setattr(self.desktop, "windows", (replace(TARGET, shown=False),)), "hidden or moved"),
-            (lambda: setattr(self.desktop, "windows", (replace(TARGET, frame=MONITOR),)), "hidden or moved"),
+            (lambda: setattr(self.desktop, "windows", (replace(TARGET, shown=False),)), "(?:hidden|moved)"),
+            (lambda: setattr(self.desktop, "windows", (replace(TARGET, frame=MONITOR),)), "(?:hidden|moved)"),
         ):
             with self.subTest(reason=message):
                 self.desktop.windows, self.desktop.active = (TARGET,), TARGET.id
@@ -741,7 +792,99 @@ class PilotTests(unittest.TestCase):
 
         self.desktop.click = click
         result = self.pilot.act(self.clock, image, [{"do": "click", "x": 2, "y": 2}])
-        self.assertEqual(result, [{"type": "text", "text": "The target window closed. Call windows to see what is open now."}])
+        self.assertIn("window closed", result[0]["text"])
+        self.assertEqual(result[1]["text"], "[]")
+
+    def test_result_follows_the_window_that_took_over(self):
+        image = self.shot()
+        dialog = replace(TARGET, id="dialog", frame=Rect(0, 0, 90, 70), parent=TARGET.id)
+        inside = replace(dialog, frame=Rect(5, 5, 10, 10))
+        other = replace(OTHER, id="next")
+        cases = (((TARGET, dialog), "dialog", "dialog"), ((TARGET, inside), "dialog", TARGET.id),
+                 ((replace(TARGET, id="new"),), "new", "new"), ((TARGET, other), "next", None), ((other,), "next", None))
+        for windows, active, shown in cases:
+            for steps in ([], [{"do": "wait_stable"}]):
+                with self.subTest(active=active, shown=shown, steps=steps):
+                    self.desktop.windows, self.desktop.active, self.desktop.pointer = (TARGET,), TARGET.id, (5, 5)
+                    self.pilot._last_scene = None
+
+                    def change():
+                        self.desktop.windows, self.desktop.active = windows, active
+
+                    def click(job, point, button, count, guard):
+                        guard(self.desktop.look(job), "before")
+                        change()
+
+                    self.desktop.click = click
+                    result = self.pilot.act(self.clock, image, [{"do": "click", "x": 2, "y": 2}, *steps])
+                    if shown is None:
+                        self.assertEqual([part["type"] for part in result], ["text", "text"])
+                    else:
+                        self.assertEqual(json.loads(result[0]["text"])["window"], shown)
+
+    def test_screenshot_by_application_name(self):
+        self.desktop.windows = (TARGET, replace(TARGET, id="second"), OTHER)
+        for active, found in ((TARGET.id, TARGET.id), ("second", "second"), (OTHER.id, "second")):
+            self.desktop.active = active
+            self.assertEqual(json.loads(self.pilot.screenshot(self.clock, "Edit")[0]["text"])["window"], found)
+        for name in ("missing", " "):
+            with self.assertRaisesRegex(Stop, "no such window"):
+                self.shot(name)
+
+    def test_wait_after_an_input_ends_when_the_window_has_settled(self):
+        image = self.shot()
+        start = self.clock.now
+        self.desktop.picture_hook = lambda: 40 if self.clock.now - start < 0.3 else 230
+        self.pilot.act(self.clock, image, [{"do": "click", "x": 4, "y": 4}, {"do": "wait", "ms": 5000}])
+        self.assertLess(self.clock.now - start, 1.6)
+        start = self.clock.now
+        self.pilot.act(self.clock, image, [{"do": "wait", "ms": 5000}])
+        self.assertGreaterEqual(self.clock.now - start, 5)
+
+    def test_wait_between_inputs_is_kept_in_full(self):
+        image = self.shot()
+        times = []
+        click = self.desktop.click
+        self.desktop.click = lambda *args: (times.append(self.clock.now), click(*args))
+        step = {"do": "click", "x": 4, "y": 4}
+        self.pilot.act(self.clock, image, [step, {"do": "wait", "ms": 5000}, step])
+        self.assertGreaterEqual(times[1] - times[0], 5)
+
+    def test_wait_before_wait_stable_does_not_bring_back_the_old_page(self):
+        for ms in (100, 500):
+            with self.subTest(ms=ms):
+                image = self.shot()
+                start = self.clock.now
+                self.desktop.picture_hook = lambda: 40 if self.clock.now - start < 2.5 else 230
+                result = self.pilot.act(self.clock, image, [{"do": "key", "key": "Return"}, {"do": "wait", "ms": ms},
+                                                            {"do": "wait_stable"}])
+                self.assertGreater(self.clock.now - start, 2.5)
+                picture = Image.open(io.BytesIO(base64.b64decode(result[1]["data"])))
+                self.assertEqual(picture.getpixel((5, 5)), (230,) * 3)
+
+    def test_window_may_change_its_size_after_the_last_input(self):
+        for wait in ({"do": "wait", "ms": 1000}, {"do": "wait_stable"}):
+            for delay in (0, 0.3):
+                with self.subTest(wait=wait, delay=delay):
+                    self.desktop.windows, self.desktop.picture_hook = (TARGET,), None
+                    image = self.shot()
+                    start = self.clock.now
+
+                    def grow():
+                        if self.clock.now - start >= delay + 0.05:
+                            self.desktop.windows = (replace(TARGET, frame=Rect(0, 0, 100, 80)),)
+                        return 230
+
+                    self.desktop.picture_hook = grow
+                    click = {"do": "click", "x": 4, "y": 4}
+                    result = self.pilot.act(self.clock, image, [click, wait])
+                    self.assertEqual(json.loads(result[0]["text"])["width"], 100)
+                    self.desktop.windows = (TARGET,)
+                    self.desktop.picture_hook = None
+                    image, start = self.shot(), self.clock.now
+                    self.desktop.picture_hook = grow
+                    with self.assertRaisesRegex(Stop, "moved"):
+                        self.pilot.act(self.clock, image, [click, {"do": "wait_stable"}, click])
 
 
 class RpcIO:

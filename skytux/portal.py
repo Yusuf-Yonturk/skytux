@@ -211,6 +211,9 @@ class Portal:
                 (session,), "o",
             )
             result = self._request(deadline, _REMOTE, "Start", {}, (session, ""), "os")
+            if result.get("devices", 3) & 3 != 3:
+                raise Stop("The user shared the screen without mouse and keyboard. Ask them to allow remote "
+                           "interaction in the sharing dialog, then try again.")
             self.node, stream = result["streams"][0]
             self.monitor = Rect(*stream["position"], *stream["size"])
             with self._state_lock:
@@ -272,6 +275,9 @@ class Portal:
         x, y = point
         self._notify("NotifyPointerMotionAbsolute", "udd",
                      (self.node, float(x - self.monitor.x), float(y - self.monitor.y)), job)
+
+    def move_by(self, distance, job):
+        self._notify("NotifyPointerMotion", "dd", tuple(map(float, distance)), job)
 
     def button(self, button, state, job):
         self._notify("NotifyPointerButton", "iu", (button, state), job)

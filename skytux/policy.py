@@ -43,7 +43,7 @@ _MODIFIERS = {"super", "ctrl", "alt", "shift"}
 
 
 def is_shell(window):
-    return "plasmashell" in re.findall(r"[a-z0-9]+", window.app.casefold())
+    return "plasmashell" in re.findall(r"[a-z0-9]+", window.app.casefold()) or window.app == "gnome-shell"
 
 
 def is_portal(app):
@@ -56,7 +56,7 @@ def tier(app):
     """What the user is told about an application: "plain", "risky", or "never" because it is off limits."""
     name = app.casefold()
     parts = re.findall(r"[a-z0-9]+", name)
-    if (not parts or name == "skytux" or is_portal(app) or {"proton", "pass"} <= set(parts)
+    if (not parts or name == "skytux" or "gnome-shell" in name or "gnome.shell" in name or is_portal(app) or {"proton", "pass"} <= set(parts)
             or any(part in _NEVER or part.startswith(_NEVER_PREFIXES) or part.endswith("askpass") for part in parts)):
         return "never"
     if ("cosmic-term" in name or "gnome.console" in name
@@ -96,6 +96,36 @@ def read_shortcuts():
             if (modifiers <= _MODIFIERS and len(modifiers) == len(parts) - 1
                     and key not in _MODIFIERS | {"none"} and re.fullmatch(r"[^\s]|[a-z0-9_]+", key)):
                 shortcuts.add((modifiers, key))
+    return shortcuts
+
+
+def read_gnome_shortcuts():
+    from gi.repository import Gio
+
+    installed = Gio.SettingsSchemaSource.get_default()
+    if installed is None:
+        return set()
+    keys = "org.gnome.settings-daemon.plugins.media-keys"
+    sources = [(name, None) for name in (
+        "org.gnome.desktop.wm.keybindings", "org.gnome.shell.keybindings", "org.gnome.mutter.keybindings",
+        "org.gnome.mutter.wayland.keybindings", keys)]
+    if installed.lookup(keys, True) is not None:
+        sources += [(f"{keys}.custom-keybinding", path)
+                    for path in Gio.Settings.new(keys).get_strv("custom-keybindings")]
+    shortcuts = set()
+    for name, path in sources:
+        schema = installed.lookup(name, True)
+        if schema is None:
+            continue
+        settings = Gio.Settings.new_full(schema, None, path)
+        for entry in schema.list_keys():
+            value = settings.get_value(entry).unpack()
+            for binding in [value] if type(value) is str else value if type(value) is list else ():
+                found = re.fullmatch(r"((?:<\w+>)*)(\w+)", binding) if type(binding) is str else None
+                if found:
+                    held = [part.replace("Control", "ctrl").replace("Primary", "ctrl")
+                            for part in re.findall(r"<(\w+)>", found[1])]
+                    shortcuts.add(_chord([*held, found[2]]))
     return shortcuts
 
 

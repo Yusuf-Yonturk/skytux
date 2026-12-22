@@ -1,15 +1,18 @@
 # SkyTux
 
-An open-source alternative to OpenAI Skydive for Claude Code on Linux. SkyTux lets Claude see and use the windows on your
-KDE Plasma 6 Wayland desktop. It is a local [MCP](https://modelcontextprotocol.io) server: Claude asks for a picture of a
-window, then clicks, types, scrolls and presses keys in it. You see it happen on your own screen.
+An open-source alternative to OpenAI Skydive for Claude Code on Linux. SkyTux lets Claude see and use the windows on
+your KDE Plasma 6 or GNOME Wayland desktop. It is a local [MCP](https://modelcontextprotocol.io) server: Claude asks for
+a picture of a window, then clicks, types, scrolls and presses keys in it. It can also start applications. You see it
+happen on your own screen.
 
 ![SkyTux asking whether the assistant may use a browser, with the risks and four answers](docs/permission.png)
 
 SkyTux itself does not connect to the network or collect data. The pictures do go to the assistant, so its provider
 receives them.
 
-This is an early version. It has only been tested on one machine, with Plasma 6.8 and one monitor at 125% scale.
+This is an early version. On KDE it has only been tested on one machine, with Plasma 6.8 and one monitor at 125% scale.
+On GNOME it has only been tested in a container, with GNOME 51, its text editor and terminal, and one monitor at 100%,
+125% and 200%. Other GNOME versions are not supported yet.
 
 ## Permissions
 
@@ -23,11 +26,13 @@ cannot see it or click in it. Your answers mean:
 | Always | This application from now on |
 | All applications | Every application from now on, including terminals and system settings |
 
-Some windows are always blocked: password managers, password prompts, the lock screen, the Plasma panel, KDE's own
+Starting an installed application needs no permission. Looking at it or using it does.
+
+Some windows are always blocked: password managers, password prompts, the lock screen, the desktop's panel and its own
 permission dialogs, SkyTux's permission window and the Claude desktop app.
 
 Windows you have not allowed are painted black in the pictures. If you move the mouse, the current action stops, but the
-assistant can start another one. To stop it completely, stop the assistant or end the screen sharing in KDE.
+assistant can start another one. To stop it completely, stop the assistant or end the screen sharing in the panel.
 
 ## Install
 
@@ -39,11 +44,25 @@ git clone https://github.com/Yusuf-Yonturk/skytux.git ~/skytux
 claude mcp add --scope user skytux --env PYTHONPATH="$HOME/skytux" -- /usr/bin/python3 -P -B -m skytux
 ```
 
-Open the application you want to use, start a new Claude Code session and ask for something like "open Wikipedia in my
-browser". KDE asks which monitor to share, along with the mouse and keyboard. Only one monitor can be shared.
+On GNOME, SkyTux also needs its Shell extension, because GNOME does not tell other programs where windows are:
 
-KDE's dialog can restore this choice in later sessions. If you let it, KDE will not ask again, and the assistant can use
-the applications you allowed without any further question. To pick another monitor or be asked again, delete
+```sh
+mkdir -p ~/.local/share/gnome-shell/extensions
+cp -r ~/skytux/gnome-extension ~/.local/share/gnome-shell/extensions/skytux@yusuf-yonturk.github.io
+```
+
+Log out and in again, then turn it on:
+
+```sh
+gnome-extensions enable skytux@yusuf-yonturk.github.io
+```
+
+Open the application you want to use, start a new Claude Code session and ask for something like "open Wikipedia in my
+browser". The desktop asks which monitor to share, along with the mouse and keyboard. On GNOME, turn on "Allow Remote
+Interaction" in that dialog. Only one monitor can be shared.
+
+The dialog can restore this choice in later sessions. If you let it, the desktop will not ask again, and the assistant
+can use the applications you allowed without any further question. To pick another monitor or be asked again, delete
 `~/.local/state/skytux/portal-token`. To never store it, add `SKYTUX_REMEMBER=0` after the `PYTHONPATH` value in the
 command above.
 
@@ -58,6 +77,7 @@ To remove it:
 ```sh
 claude mcp remove --scope user skytux
 rm -r ~/skytux ~/.config/skytux ~/.local/state/skytux
+rm -r ~/.local/share/gnome-shell/extensions/skytux@yusuf-yonturk.github.io   # GNOME only
 ```
 
 ## Risks
@@ -69,21 +89,25 @@ rm -r ~/skytux ~/.config/skytux ~/.local/state/skytux
   also answer its own permission prompts.
 - SkyTux is not a sandbox. If the assistant has other tools, such as a shell, they are not restricted.
 - If a window has a transparent background, the picture shows what is behind it.
+- On GNOME, while you share the screen, other programs in your session can use the extension to read window titles and type
+  into the focused text field.
 - Applications are recognized by the name they report, and the built-in lists of terminals and password managers are
   incomplete. Deny anything you do not want the assistant to use.
 
 ## Tools
 
 - `windows` lists the open windows and their permissions. It shows titles only for allowed applications.
+- `open` starts an installed application, or brings it to the front. It needs a systemd user session.
 - `screenshot` returns one window, or the whole monitor with everything you have not allowed painted black.
 - `act` runs up to 30 steps (`click`, `drag`, `scroll`, `type`, `key`, `wait`, `wait_stable`) and returns a new picture.
   Before each step it checks that the window is still in front and has not moved.
 
 ## How it works
 
-Input and video go through the XDG desktop portal (RemoteDesktop and ScreenCast). Frames are read from PipeWire. Window
-positions come from a short KWin script that is loaded over D-Bus. It does not need root or `uinput`, and nothing keeps
-running after the session ends.
+Input and video go through the XDG desktop portal (RemoteDesktop and ScreenCast). Frames are read from PipeWire. On KDE,
+window positions come from a short KWin script that is loaded over D-Bus. On GNOME, they come from the extension. It
+does not need root or `uinput`. After the session ends nothing keeps running except the GNOME extension and the
+applications it opened.
 
 ## Develop
 
@@ -96,4 +120,4 @@ python -B -m tests.live_check                  # uses a window of its own; asks 
 
 Copyright (C) 2026 Yusuf Yontürk. [GPL-3.0-or-later](LICENSE).
 
-SkyTux is an independent project and is not affiliated with Anthropic, OpenAI or KDE.
+SkyTux is an independent project and is not affiliated with Anthropic, OpenAI, KDE or GNOME.

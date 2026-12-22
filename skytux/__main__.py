@@ -2,7 +2,7 @@ import sys
 
 from . import consent
 from .mcp import Server
-from .policy import Policy, read_shortcuts
+from .policy import Policy, read_gnome_shortcuts, read_shortcuts
 
 
 def main():
@@ -14,7 +14,7 @@ def main():
     sys.stdin.reconfigure(encoding="utf-8", errors="replace")
     from .desktop import Desktop
 
-    Server(Desktop, Policy(consent.load().union(apps), read_shortcuts()), sys.stdin, sys.stdout).run()
+    Server(Desktop, Policy(consent.load().union(apps), read_shortcuts() | read_gnome_shortcuts()), sys.stdin, sys.stdout).run()
     return 0
 
 

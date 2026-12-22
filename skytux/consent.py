@@ -77,7 +77,7 @@ def _plain(text, limit):
     return text if len(text) <= limit else text[:limit] + "…"
 
 
-def ask(job, window, tier, steps=None):
+def ask(job, window, tier, steps=None, raise_window=lambda: None):
     """Show the risks and return the user's choice: "now", "app", "all", or None for a refusal.
 
     No answer within 60 seconds is a refusal.
@@ -126,12 +126,16 @@ def ask(job, window, tier, steps=None):
     dialog.show_all()
     context = GLib.MainContext.default()
     enabled = time.monotonic() + 0.8
+    raised = False
     until = enabled + 60
     try:
         while not answer:
             now = time.monotonic()
             if now >= until:
                 return None
+            if not raised and now >= enabled - 0.4:
+                raised = True
+                raise_window()  # GNOME puts the window of a program without focus behind the others
             for button in buttons[1:]:
                 button.set_sensitive(now >= enabled)
             if not context.iteration(False):

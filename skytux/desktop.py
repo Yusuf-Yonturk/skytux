@@ -1,21 +1,36 @@
 import math
+import os
+import time
 
+from . import apps
+from .bus import SessionBus
 from .camera import Camera
+from .gnome import Gnome
 from .keys import parse
-from .kwin import KWin, SessionBus
+from .kwin import KWin
 from .model import Job, Stop
 from .portal import Portal
 
 
 _BUTTONS = {"left": 272, "right": 273, "middle": 274}
-_SCROLL = {"up": (0, -10), "down": (0, 10), "left": (1, -10), "right": (1, 10)}
+_SCROLL = {"up": (0, -1), "down": (0, 1), "left": (1, -1), "right": (1, 1)}
+
+_RECHECK = 0.03  # seconds of typing before the window is checked again
+
+
+def _shell(bus):
+    names = bus.names()
+    for name, kind in (("org.kde.KWin", KWin), ("org.gnome.Shell", Gnome)):
+        if name in names:
+            return kind(bus)
+    raise Stop("This desktop is not supported. KDE Plasma and GNOME are.")
 
 
 class Desktop:
-    def __init__(self, *, kwin=None, portal=None, camera=None):
-        if kwin is None or portal is None:
+    def __init__(self, *, shell=None, portal=None, camera=None):
+        if shell is None or portal is None:
             bus = SessionBus()
-        self._kwin = KWin(bus) if kwin is None else kwin
+        self._shell = _shell(bus) if shell is None else shell
         self._portal = Portal(bus) if portal is None else portal
         self._camera = Camera(self._portal) if camera is None else camera
         self._usable = True
@@ -32,7 +47,7 @@ class Desktop:
 
     def look(self, job):
         self._check(job)
-        scene = self._kwin.look(job)
+        scene = self._shell.look(job)
         self._check(job)
         # The session keeps the monitor's old place and size, so masks and clicks would land wrong.
         if self._screens is not None and scene.screens != self._screens:
@@ -44,10 +59,10 @@ class Desktop:
         self._check(job)
         deadline = Job(min(1, job.left), job.cancelled)
         try:
-            self._kwin.activate(deadline, window_id)
+            self._shell.activate(deadline, window_id)
             while True:
                 scene = self.look(deadline)
-                # KWin gives the focus to a dialog the window has open instead of the window itself.
+                # The desktop gives the focus to a dialog the window has open instead of the window itself.
                 window = scene.window(window_id)
                 if window is not None and window.shown and scene.owns(window_id, scene.active):
                     return
@@ -58,12 +73,33 @@ class Desktop:
                 raise Stop("The window did not become visible and active.") from None
             raise
 
+    def raise_own(self, job):
+        """Bring this program's own window to the front."""
+        try:
+            for window in self._shell.look(job).windows:
+                if window.pid == os.getpid():
+                    self._shell.activate(job, window.id)
+        except Stop:
+            job.check()
+
+    def open(self, job, name):
+        self._check(job)
+        info = apps.find(name)
+        apps.start(self._shell.bus, job, info)
+        return apps.names(info)
+
     def connect(self, job):
         self._check(job)
         self._portal.connect(job)
         self._check(job)
         if self._screens is None:
-            self._screens = self._kwin.look(job).screens
+            self._screens = self._shell.look(job).screens
+            if isinstance(self._shell, Gnome):
+                # GNOME adds the keyboard with the first key, and that key does not reach the window. Shift does no harm.
+                shift = self._gdk().KEY_Shift_L
+                self._portal.key(shift, 1, job)
+                self._portal.key(shift, 0, None)
+                job.sleep(0.1)
 
     @property
     def monitor(self):
@@ -80,7 +116,7 @@ class Desktop:
 
     def locked(self, job):
         self._check(job)
-        locked = self._kwin.locked(job)
+        locked = self._shell.locked(job)
         self._check(job)
         return locked
 
@@ -97,11 +133,38 @@ class Desktop:
 
     def _move(self, job, point, guard, previous=None):
         if previous is None:
-            guard(self.look(job), "before")
+            scene = self.look(job)
+            guard(scene, "before")
+            previous = self._glide(job, scene.pointer, point)
         else:
             self._at_pointer(job, previous, guard)
         self._check(job)
-        self._portal.move(point, job)
+        self._send(job, previous, point)
+
+    def _send(self, job, start, end):
+        if self._shell.relative:
+            self._portal.move_by((end[0] - start[0], end[1] - start[1]), job)
+        else:
+            self._portal.move(end, job)
+
+    def _glide(self, job, start, end):
+        """Move most of the way in a quick, smooth sweep that the user can follow. Returns the point reached."""
+        distance = math.dist(start, end)
+        if distance < 40 or not self.monitor.contains(start):
+            return start
+        seconds = min(0.35, 0.12 + distance / 5000)
+        begun = time.monotonic()
+        sent = [start]
+        while (part := (time.monotonic() - begun) / seconds) < 1:
+            eased = part * part * (3 - 2 * part)
+            sent.append(tuple(a + (b - a) * eased for a, b in zip(start, end)))
+            self._send(job, *sent[-2:])
+            job.sleep(0.008)
+            pointer = self.look(job).pointer
+            # The report may lag a few steps behind, but it has to be on the way.
+            if min(math.dist(pointer, place) for place in sent[-6:]) > 30:
+                raise Stop("The user moved the mouse.")
+        return sent[-1]
 
     def _at_pointer(self, job, point, guard):
         deadline = Job(min(0.2, job.left), job.cancelled)
@@ -154,7 +217,7 @@ class Desktop:
         axis, step = _SCROLL[direction]
         self._move(job, point, guard)
         self._at_pointer(job, point, guard)
-        self._portal.axis(axis, step * notches, job)
+        self._portal.axis(axis, step * notches * self._shell.wheel, job)
 
     def drag(self, job, start, end, guard):
         self.connect(job)
@@ -192,7 +255,8 @@ class Desktop:
         held = []
         try:
             for code in codes:
-                guard(self.look(job), phase)
+                if guard is not None:
+                    guard(self.look(job), phase)
                 self._check(job)
                 phase = "during"
                 held.append(code)
@@ -207,12 +271,24 @@ class Desktop:
 
     def type(self, job, text, guard):
         self.connect(job)
+        if isinstance(self._shell, Gnome):
+            job.sleep(0.1)  # a click just before this may still be moving the focus
+            scene = self.look(job)
+            guard(scene, "before")
+            if self._shell.type(job, text, scene.active):
+                guard(self.look(job), "during")
+                return
         gdk = self._gdk()
+        checked = -_RECHECK
         special = {"\n": "Return", "\t": "Tab"}
         for index, char in enumerate(text):
             name = special.get(char)
             code = gdk.keyval_from_name(name) if name else gdk.unicode_to_keyval(ord(char))
-            self._keys(job, (code,), guard, "during" if index else "before")
+            due = time.monotonic() - checked >= _RECHECK
+            self._keys(job, (code,), guard if due else None, "during" if index else "before")
+            if due:
+                checked = time.monotonic()
+            job.sleep(0.002)  # fast, but one letter after the other
 
     def press(self, job, key, guard):
         names = parse(key)
