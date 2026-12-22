@@ -10,7 +10,7 @@ readme = "README.md"
 authors = [{ name = "Yusuf Yontürk" }]
 keywords = ["computer-use", "mcp", "mcp-server", "claude-code", "desktop-automation", "linux", "wayland", "kde", "plasma", "kwin", "skydive"]
 requires-python = ">=3.11"
-license = "MIT"
+license = "GPL-3.0-or-later"
 dependencies = ["Pillow", "PyGObject"]
 
 [project.urls]

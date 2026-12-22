@@ -94,4 +94,6 @@ python -B -m tests.live_check                  # uses a window of its own; asks 
 
 ## License
 
-MIT. SkyTux is an independent project and is not affiliated with Anthropic, OpenAI or KDE.
+Copyright (C) 2026 Yusuf Yontürk. [GPL-3.0-or-later](LICENSE).
+
+SkyTux is an independent project and is not affiliated with Anthropic, OpenAI or KDE.
