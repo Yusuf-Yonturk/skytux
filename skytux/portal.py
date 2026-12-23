@@ -309,6 +309,13 @@ class Portal:
                 pass
         self.session = self.node = self.monitor = None
 
+    def pause(self):
+        """Give up the access until the next connect, if the desktop will then grant it without asking again."""
+        if self.session is None or os.environ.get("SKYTUX_REMEMBER") == "0" or not _read_token():
+            return False
+        self._disconnect()
+        return True
+
     def close(self):
         self._disconnect()
         self.usable = False

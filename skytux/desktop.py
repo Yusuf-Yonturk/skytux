@@ -133,6 +133,12 @@ class Desktop:
     def rest(self):
         self._camera.rest()
 
+    def pause(self):
+        """Stop sharing the screen, mouse and keyboard until they are needed again."""
+        self.rest()
+        if self._portal.pause():
+            self._screens = None
+
     def locked(self, job):
         self._check(job)
         locked = self._shell.locked(job)

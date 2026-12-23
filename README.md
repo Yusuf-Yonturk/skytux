@@ -34,6 +34,9 @@ permission dialogs, SkyTux's permission window and the Claude desktop app.
 Windows you have not allowed are painted black in the pictures. If you move the mouse, the current action stops, but the
 assistant can start another one. To stop it completely, stop the assistant or end the screen sharing in the panel.
 
+After five minutes without a request, SkyTux stops sharing the screen, mouse and keyboard, and shares them again with the
+next one. It keeps sharing them if the desktop would have to ask you again.
+
 On KDE Plasma, an orange light surrounds the mouse while the assistant works. Screen recordings and screenshots do not
 show it.
 

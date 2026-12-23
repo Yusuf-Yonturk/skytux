@@ -6,6 +6,7 @@ import os
 import queue
 import tempfile
 import threading
+import time
 import unittest
 from contextlib import nullcontext
 from dataclasses import replace
@@ -288,6 +289,9 @@ class Desktop:
 
     def rest(self):
         self.trace.append("rest")
+
+    def pause(self):
+        self.trace.append("pause")
 
     def close(self):
         self.trace.append("close")
@@ -1257,6 +1261,18 @@ class MCPTests(unittest.TestCase):
         self.assertEqual(results[7]["error"], {"code": -32603, "message": "RuntimeError"})
         self.assertEqual(results[8]["error"]["code"], -32602)
         self.assertEqual(desktop.trace, ["rest"])
+
+    def test_an_idle_server_pauses_the_desktop_once_and_goes_on_with_the_next_request(self):
+        desktop = Desktop()
+        with patch("skytux.mcp._IDLE", 0.05):
+            io, _ = self.start(lambda: desktop)
+            time.sleep(0.15)
+            self.assertEqual(desktop.trace, [])
+            for request_id in (1, 2):
+                io.send("tools/call", request_id, {"name": "windows"})
+                self.assertIn("result", io.outbox.get(timeout=1))
+                time.sleep(0.2)
+            self.assertEqual(desktop.trace, ["rest", "pause"] * 2)
 
     def test_unusable_desktop_is_replaced(self):
         old, new = Desktop(), Desktop()

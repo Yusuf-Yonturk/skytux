@@ -440,6 +440,25 @@ class PortalTests(unittest.TestCase):
                 event()
         self.assertEqual(len(self.bus.calls), before)
 
+    def test_pause_closes_the_session_only_if_it_comes_back_without_a_question(self):
+        self.portal.connect(Job())
+        self.assertFalse(self.portal.pause())  # SKYTUX_REMEMBER=0
+        del os.environ["SKYTUX_REMEMBER"]
+        self.assertFalse(self.portal.pause())  # no stored answer
+        self.assertIsNotNone(self.portal.session)
+        self.portal.close()
+        self.portal = Portal(self.bus)
+        self.portal.connect(Job())
+        self.assertTrue(self.portal.pause())
+        self.assertEqual(self.bus.calls[-1][3], "Close")
+        self.assertIsNone(self.portal.session)
+        self.assertFalse(self.portal.pause())
+        self.assertTrue(self.token.exists())
+        self.bus.calls.clear()
+        self.portal.connect(Job())
+        self.assertEqual(self.options("SelectDevices")["restore_token"].value, "new-token")
+        self.assertIsNotNone(self.portal.session)
+
     def test_token_symlink_is_replaced_without_following(self):
         del os.environ["SKYTUX_REMEMBER"]
         self.token.parent.mkdir(mode=0o700)
@@ -656,6 +675,16 @@ class DesktopTests(unittest.TestCase):
         self.backend.close = lambda: None
         self.desktop.close()
         self.assertEqual(seen[-2:], [True, True])
+
+    def test_a_paused_desktop_takes_the_monitor_layout_again(self):
+        self.backend.pause = lambda: True
+        self.desktop._camera = SimpleNamespace(rest=lambda: None)
+        self.desktop.connect(Job())
+        self.desktop.pause()
+        self.backend.screens = (Rect(0, 0, 800, 600),)
+        self.desktop.connect(Job())
+        self.desktop.look(Job())
+        self.assertTrue(self.desktop.usable)
 
     def test_mouse_travels_to_a_distant_point(self):
         start = time.monotonic()

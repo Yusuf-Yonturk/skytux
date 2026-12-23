@@ -104,6 +104,9 @@ def session_lock():
         os.close(descriptor)
 
 
+_IDLE = 300  # seconds without a request after which the desktop is no longer shared
+
+
 class Server:
     def __init__(self, desktop_factory, policy, stdin, stdout):
         self._desktop_factory = desktop_factory
@@ -258,7 +261,11 @@ class Server:
         threading.Thread(target=self._read, daemon=True).start()
         try:
             while True:
-                request, event = self._requests.get()
+                try:
+                    request, event = self._requests.get(timeout=_IDLE if self._pilot is not None else None)
+                except queue.Empty:
+                    self._pilot.desktop.pause()
+                    request, event = self._requests.get()
                 if request is _EOF:
                     break
                 try:
