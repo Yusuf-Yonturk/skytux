@@ -74,7 +74,7 @@ def remember(app):
 
 def _plain(text, limit):
     text = "".join(c if unicodedata.category(c)[0] != "C" else " " for c in text)
-    return text if len(text) <= limit else text[:limit] + "…"
+    return text if len(text) <= limit else text[:limit] + "..."
 
 
 def ask(job, window, tier, steps=None, raise_window=lambda: None):
