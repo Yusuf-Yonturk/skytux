@@ -1,6 +1,7 @@
 import math
 import os
 import time
+from contextlib import contextmanager
 
 from . import apps
 from .bus import SessionBus
@@ -112,6 +113,23 @@ class Desktop:
         self._check(job)
         return image
 
+    @contextmanager
+    def glowing(self, job):
+        """Light up the mouse, where the desktop can do that, so that the user sees who is moving it."""
+        glow = self._shell.glow
+        if glow is None:
+            yield
+            return
+        taken = False
+        glow.on(job)
+        try:
+            yield
+        except Taken:
+            taken = True
+            raise
+        finally:
+            glow.off(now=taken)
+
     def rest(self):
         self._camera.rest()
 
@@ -124,6 +142,8 @@ class Desktop:
     def close(self):
         self._usable = False
         try:
+            if self._shell.glow is not None:
+                self._shell.glow.off(now=True)
             self.rest()
         finally:
             self._portal.close()

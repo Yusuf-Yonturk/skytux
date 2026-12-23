@@ -7,6 +7,7 @@ import queue
 import tempfile
 import threading
 import unittest
+from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -248,6 +249,7 @@ class Desktop:
         self.is_locked = False
         self.usable = True
         self.trace = []
+        self.lit = 0
         self.picture_hook = None
         self.during_hook = None
         self.effects = frozenset()
@@ -279,6 +281,10 @@ class Desktop:
 
     def locked(self, job):
         return self.is_locked
+
+    def glowing(self, job):
+        self.lit += 1
+        return nullcontext()
 
     def rest(self):
         self.trace.append("rest")
@@ -692,8 +698,9 @@ class PilotTests(unittest.TestCase):
         steps = [{"do": "click", "x": 4, "y": 4}, {"do": "wait_stable"}]
         self.assertEqual(self.pilot.act(self.clock, image, steps)[1]["type"], "image")
         self.clock.on_sleep, self.desktop.pointer = None, (5, 5)
-        with self.assertRaisesRegex(Stop, "moved by the user"):
+        with self.assertRaisesRegex(Taken, "moved by the user"):
             self.pilot.act(self.clock, image, [*steps, {"do": "key", "key": "a"}])
+        self.assertEqual(self.desktop.lit, 2)
 
     def test_no_picture_while_windows_are_drawn_elsewhere(self):
         self.shot()
@@ -872,6 +879,7 @@ class PilotTests(unittest.TestCase):
         self.desktop.windows, self.desktop.active = (browser, OTHER), OTHER.id
         result = self.pilot.act_unseen(self.clock, "brave", steps)
         self.assertEqual(json.loads(result[0]["text"])["window"], browser.id)
+        self.assertEqual(self.desktop.lit, 1)
         self.assertLess(self.desktop.trace.index("connect"), self.desktop.trace.index("show"))
         dialog = replace(browser, id="dialog", parent=browser.id)
         self.desktop.windows, self.desktop.active = (browser, dialog), dialog.id

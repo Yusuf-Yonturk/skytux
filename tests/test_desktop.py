@@ -2,7 +2,9 @@ import json
 import math
 import os
 import queue
+import shutil
 import stat
+import subprocess
 import tempfile
 import threading
 import time
@@ -15,10 +17,11 @@ from unittest.mock import patch
 from skytux import apps
 from skytux.camera import Camera
 from skytux.desktop import Desktop
+from skytux.glow import Glow
 from skytux.gnome import Gnome
 from skytux.keys import parse
-from skytux.kwin import KWin
-from skytux.model import Job, Rect, Scene, Stop, Window
+from skytux.kwin import _SCENE, KWin
+from skytux.model import Job, Rect, Scene, Stop, Taken, Window
 from skytux.portal import Portal
 
 
@@ -154,7 +157,7 @@ class FakeBus:
             self.script = Path(self.script_file).read_text()
             return (7,)
         if method == "run":
-            nonce = self.script_name.removeprefix("skytux_")
+            nonce = self.script_name.removeprefix("skytux_").rsplit("_", 1)[0]
             attempts = [
                 (":1.91", nonce, "spoof"), (":1.2", "wrong", "spoof"),
             ]
@@ -206,6 +209,30 @@ class KWinTests(unittest.TestCase):
         self.assertTrue(all(call[0] == ":1.2" for call in bus.calls))
         scene = kwin.look(Job())
         self.assertEqual((scene.pointer, scene.screens, scene.effects), ((10, 20), (Rect(0, 0, 9, 9),), {"blur"}))
+
+    def test_a_script_number_taken_by_another_script_is_not_waited_for(self):
+        bus = FakeBus()
+        bus.reply = False
+        call = bus.call
+
+        def second_runs(owner, path, interface, method, *rest):
+            if method == "loadScript":
+                bus.reply = "loadScript" in [entry[3] for entry in bus.calls]
+            return call(owner, path, interface, method, *rest)
+
+        bus.call = second_runs
+        self.assertEqual(KWin(bus).look(Job()).pointer, (10, 20))
+        self.assertEqual([entry[3] for entry in bus.calls].count("unloadScript"), 2)
+
+    @unittest.skipUnless(shutil.which("node"), "needs a JavaScript interpreter")
+    def test_only_the_light_itself_is_left_out_of_the_windows(self):
+        light = {"pid": -1, "excludeFromCapture": True, "caption": "skytux-glow"}
+        others = [light | change for change in ({"pid": 0}, {"pid": 9}, {"excludeFromCapture": False}, {"caption": "x"})]
+        rule = next(line for line in _SCENE.splitlines() if line.startswith("const light"))
+        code = f"{rule} console.log(JSON.stringify({json.dumps([light, *others])}.map(light)))"
+        answer = subprocess.run(["node", "-e", code], capture_output=True, text=True, check=True).stdout
+        self.assertEqual(json.loads(answer), [True, False, False, False, False])
+        self.assertIn(".filter(w => !light(w))", _SCENE)
 
     def test_timeout_still_unloads_and_removes_script(self):
         bus = FakeBus()
@@ -485,9 +512,73 @@ class PortalTests(unittest.TestCase):
         self.assertTrue(self.portal.usable)
 
 
+class GlowTests(unittest.TestCase):
+    def setUp(self):
+        self.calls = []
+        self.script = 7
+        self.error = None
+
+        def call(destination, path, interface, method, signature, args, job=None):
+            self.calls.append((method, *args[1:]) if method == "loadDeclarativeScript" else (method, *args))
+            if self.error:
+                raise self.error
+            return (self.script if method == "loadDeclarativeScript" else 1,)
+
+        self.folder = tempfile.TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+        for change in (patch.dict(os.environ, XDG_RUNTIME_DIR=self.folder.name), patch("skytux.glow._LINGER", 0.05)):
+            change.start()
+            self.addCleanup(change.stop)
+        self.glow = Glow(SimpleNamespace(glib=SimpleNamespace(Error=OSError), call=call))
+
+    def test_the_light_goes_out_a_moment_after_the_last_action(self):
+        self.glow.on(Job())
+        self.assertEqual(self.calls, [("RequestName", "org.skytux.Glow", 0), ("loadDeclarativeScript", "skytux-glow"),
+                                      ("run",)])
+        self.script = -1  # still on
+        self.glow.off()
+        self.glow.on(Job())
+        time.sleep(0.15)
+        self.assertNotIn("ReleaseName", [call[0] for call in self.calls])
+        self.assertEqual([call[0] for call in self.calls].count("run"), 1)
+        self.glow.off()
+        time.sleep(0.15)
+        self.assertEqual(self.calls[-1], ("ReleaseName", "org.skytux.Glow"))
+
+    def failed_run(self):
+        """The calls made when KWin loads the light but does not start it."""
+        call = self.glow._bus.call
+
+        def fail(*args):
+            if args[3] == "run":
+                raise OSError("x")
+            return call(*args)
+
+        self.error = None
+        self.calls.clear()
+        with patch.object(self.glow._bus, "call", fail):
+            self.glow.on(Job())
+        return self.calls
+
+    def test_the_light_goes_out_at_once_when_asked(self):
+        self.glow.off(now=True)
+        self.assertEqual(self.calls, [("ReleaseName", "org.skytux.Glow")])
+
+    def test_a_failing_light_does_not_stop_the_work(self):
+        for self.error in (OSError("x"), Stop("x")):
+            self.glow.on(Job())
+            self.glow.off(now=True)
+        self.assertIn(("unloadScript", "skytux-glow"), self.failed_run())
+        self.error = None
+        with patch.dict(os.environ):
+            del os.environ["XDG_RUNTIME_DIR"]
+            self.glow.on(Job())
+
+
 class FakeDesktopBackend:
     wheel = 10
     relative = False
+    glow = None
 
     def __init__(self):
         self.usable = True
@@ -552,6 +643,19 @@ class DesktopTests(unittest.TestCase):
         with self.assertRaisesRegex(Stop, "The user moved the mouse."):
             self.desktop.click(Job(), self.start, "left", 2, self.guard)
         self.assertEqual(self.backend.events, [("move", self.start), ("button", 272, 1), ("button", 272, 0)])
+
+    def test_the_mouse_is_lit_while_it_works_and_goes_dark_at_once_when_the_user_takes_it(self):
+        seen = []
+        self.backend.glow = SimpleNamespace(on=lambda job: seen.append("on"), off=lambda now=False: seen.append(now))
+        with self.desktop.glowing(Job()):
+            self.assertEqual(seen, ["on"])
+        for error in (Stop("x"), Taken("x")):
+            with self.assertRaises(type(error)), self.desktop.glowing(Job()):
+                raise error
+        self.assertEqual(seen, ["on", False, "on", False, "on", True])
+        self.backend.close = lambda: None
+        self.desktop.close()
+        self.assertEqual(seen[-2:], [True, True])
 
     def test_mouse_travels_to_a_distant_point(self):
         start = time.monotonic()

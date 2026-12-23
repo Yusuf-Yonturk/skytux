@@ -438,7 +438,7 @@ class Pilot:
         self._unlocked(job)
         found = self._find(self._look(job), window)
         self.policy.check_unseen(found.app, steps)
-        with self._permission(job, found, steps):
+        with self._permission(job, found, steps), self.desktop.glowing(job):
             scene = self._connect(job)
             if scene.active != found.id:
                 self.desktop.show(job, found.id)
@@ -462,7 +462,7 @@ class Pilot:
             except Stop as error:
                 raise Stop(f"Invalid step {i}. {error}") from None
             points.append((point, end))
-        with self._permission(job, shot.target, steps):
+        with self._permission(job, shot.target, steps), self.desktop.glowing(job):
             return self._act(job, shot.target, steps, points)
 
     def _act(self, job, target, steps, points, unseen=False):
@@ -571,7 +571,8 @@ class Pilot:
             detail = " The step may have partially executed." if partial else ""
             advice = ("Call windows to see what is open now." if isinstance(error, _TargetClosed)
                       else "Take a new screenshot before going on.")
-            raise Stop(f"Stopped at step {i} of {n} ({command}); {i - 1} finished. "
+            kind = Taken if isinstance(error, Taken) else Stop
+            raise kind(f"Stopped at step {i} of {n} ({command}); {i - 1} finished. "
                        f"{error}{detail} {advice}") from None
         try:
             if command in _INPUT:

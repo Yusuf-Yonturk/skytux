@@ -2,7 +2,9 @@ import json
 import os
 import secrets
 import tempfile
+import time
 
+from .glow import Glow
 from .model import Job, Rect, Scene, Stop, Window
 
 
@@ -29,7 +31,9 @@ function reserved(w) {
     else if (end > freeEnd) { frame[i] = Math.max(frame[i], freeEnd); frame[i + 2] = end - frame[i]; }
     return frame;
 }
-const windows = workspace.stackingOrder.map(w => {
+// The light around the mouse lets clicks through and is in no picture.
+const light = w => w.pid === -1 && w.excludeFromCapture === true && w.caption === "skytux-glow";
+const windows = workspace.stackingOrder.filter(w => !light(w)).map(w => {
     const resourceClass = w.resourceClass;
     const app = resourceClass instanceof ArrayBuffer
         ? String.fromCharCode(...new Uint8Array(resourceClass)) : String(resourceClass);
@@ -64,6 +68,7 @@ class KWin:
 
     def __init__(self, bus):
         self.bus = bus
+        self.glow = Glow(bus)
 
     def _run(self, job, code, target=None):
         job.check()
@@ -85,7 +90,7 @@ class KWin:
 
         registration = None
         filename = None
-        load_attempted = False
+        loaded = []
         context.push_thread_default()
         try:
             owner = bus.owner(_KWIN, deadline)
@@ -100,15 +105,24 @@ class KWin:
                     f"const result = (() => {{{code}}})();\n"
                     f"callDBus({values}, JSON.stringify(result));\n"
                 )
-            load_attempted = True
-            script_id, = bus.call(
-                owner, "/Scripting", _SCRIPTING, "loadScript", "(ss)", (filename, name), deadline,
-            )
-            if script_id < 0:
-                raise Stop("KWin could not load the desktop script.")
-            bus.call(owner, f"/Scripting/Script{script_id}", _SCRIPT, "run", "()", (), deadline)
+
+            def run():
+                loaded.append(f"{name}_{len(loaded)}")
+                script_id, = bus.call(
+                    owner, "/Scripting", _SCRIPTING, "loadScript", "(ss)", (filename, loaded[-1]), deadline,
+                )
+                if script_id < 0:
+                    raise Stop("KWin could not load the desktop script.")
+                bus.call(owner, f"/Scripting/Script{script_id}", _SCRIPT, "run", "()", (), deadline)
+
+            run()
+            begun = time.monotonic()
             while not reply:
                 deadline.check()
+                # KWin numbers scripts by their count. When an earlier one has gone, the number may belong to
+                # another script, which then ran instead. The next number is free.
+                if len(loaded) == 1 and time.monotonic() - begun > 0.15:
+                    run()
                 if not context.iteration(False):
                     deadline.sleep(0.002)
             deadline.check()
@@ -122,9 +136,9 @@ class KWin:
             raise Stop("KWin could not answer the desktop query.") from None
         finally:
             try:
-                if load_attempted:
+                for script in loaded:
                     try:
-                        bus.call(owner, "/Scripting", _SCRIPTING, "unloadScript", "(s)", (name,))
+                        bus.call(owner, "/Scripting", _SCRIPTING, "unloadScript", "(s)", (script,))
                     except bus.glib.Error:
                         pass
             finally:
