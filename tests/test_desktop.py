@@ -800,7 +800,7 @@ class DesktopTests(unittest.TestCase):
                               Keymap=SimpleNamespace(get_for_display=lambda _: keymap))
         self.desktop._gdk = lambda: gdk
         del self.desktop._missing
-        with self.assertRaisesRegex(Stop, "no key for: é€🙂 "):
+        with self.assertRaisesRegex(Stop, r"no key for: é€🙂\. Do not"):
             self.desktop.type(Job(), "aéb€é🙂", self.guard)
         self.assertEqual((self.backend.events, self.guards), ([], []))
         self.desktop.type(Job(), "a@£\n\t", self.guard)

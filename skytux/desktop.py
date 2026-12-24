@@ -322,7 +322,7 @@ class Desktop:
                 guard(self.look(job), "during")
                 return
         if missing := self._missing(text):
-            raise Stop(f"None of this text was typed, because the user's keyboard layout has no key for: {missing[:50]} "
+            raise Stop(f"None of this text was typed, because the user's keyboard layout has no key for: {missing[:50]}. "
                        "Do not leave these characters out without telling the user.")
         gdk = self._gdk()
         checked = -_RECHECK
