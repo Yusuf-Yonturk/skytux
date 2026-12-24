@@ -24,7 +24,8 @@ _RISKY_PREFIXES = ("xterm", "rxvt", "urxvt", "kcmshell", "systemsettings", "jetb
 EVERYTHING = "*"  # stands for every application that is not off limits
 
 _BROWSERS = frozenset("""
-    brave-browser com.brave.browser google-chrome com.google.chrome chromium chromium-browser org.chromium.chromium
+    brave-browser brave-origin com.brave.browser google-chrome com.google.chrome chromium chromium-browser
+    org.chromium.chromium
     firefox org.mozilla.firefox firefox_firefox librewolf io.gitlab.librewolf-community zen app.zen_browser.zen
     vivaldi vivaldi-stable com.vivaldi.vivaldi microsoft-edge com.microsoft.edge opera com.opera.opera
     org.gnome.epiphany org.kde.falkon
