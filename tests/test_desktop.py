@@ -275,11 +275,13 @@ class GnomeTests(unittest.TestCase):
         self.assertFalse(self.gnome.locked(Job()))
 
     def test_text_goes_to_the_field_or_falls_back_to_keys(self):
-        keys, seen = [], []
-        portal = SimpleNamespace(usable=True, connect=lambda job: None, key=lambda code, state, job: keys.append(state))
+        keys, seen, moves = [], [], []
+        portal = SimpleNamespace(usable=True, connect=lambda job: None, key=lambda code, state, job: keys.append(state),
+                                 move_by=lambda distance, job: moves.append(distance))
         desktop = Desktop(shell=self.gnome, portal=portal, camera=SimpleNamespace(rest=lambda: None))
         desktop.type(Job(), "şğ", lambda scene, phase: seen.append(phase))
         self.assertEqual((self.calls[-2][3:], keys, seen), (("Type", "(ss)", ("şğ", "5")), [1, 0], ["before", "during"]))
+        self.assertEqual(moves, [(1, 0), (-1, 0)])
         keys.clear()  # the first key only wakes GNOME's keyboard
         self.replies["Type"] = "keys"
         desktop.type(Job(), "ab", lambda *_: None)
@@ -299,7 +301,7 @@ class GnomeTests(unittest.TestCase):
         self.assertEqual(keys, [])
 
     def test_window_is_checked_after_the_focus_had_time_to_move(self):
-        portal = SimpleNamespace(usable=True, connect=lambda job: None, key=lambda *_: None)
+        portal = SimpleNamespace(usable=True, connect=lambda job: None, key=lambda *_: None, move_by=lambda *_: None)
         desktop = Desktop(shell=self.gnome, portal=portal, camera=SimpleNamespace(rest=lambda: None))
         desktop.connect(Job())
         times = []
