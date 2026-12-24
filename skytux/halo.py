@@ -35,6 +35,62 @@ def _pixels(size):
     return pictures
 
 
+def _surface(wayland, compositor):
+    new, nowhere = wayland.new(), wayland.new()
+    wayland.send(compositor, 0, uints(new))
+    wayland.send(compositor, 1, uints(nowhere))
+    wayland.send(new, 5, uints(nowhere))  # no click ever ends here
+    return new
+
+
+def _pool(wayland, data):
+    memory, pool = wayland.bind("wl_shm", 1), wayland.new()
+    fd = shared(data)
+    try:
+        wayland.send(memory, 0, uints(pool, len(data)), fd)
+    finally:
+        os.close(fd)
+    return pool
+
+
+def _buffer(wayland, pool, offset, size):
+    new = wayland.new()
+    wayland.send(pool, 0, uints(new, offset, size, size, size * 4, 0))
+    return new
+
+
+def take_keyboard(display):
+    """Put up an invisible surface that takes the keyboard, and remove it at once."""
+    wayland = Wayland(display)
+    try:
+        compositor, shell = wayland.bind("wl_compositor", 4), wayland.bind("zwlr_layer_shell_v1", 4)
+        pixel = _buffer(wayland, _pool(wayland, bytes(4)), 0, 1)
+        surface = _surface(wayland, compositor)
+        serials = []
+        layer = wayland.new(lambda opcode, payload: serials.append(payload[:4] if opcode == 0 else None))
+        wayland.send(shell, 0, uints(layer, surface, 0, 3) + string("skytux-focus"))
+        wayland.send(layer, 0, uints(1, 1))
+        wayland.send(layer, 1, uints(5))  # in the corner
+        wayland.send(layer, 4, uints(1))
+        wayland.send(surface, 6)
+        until = time.monotonic() + 1
+        while not serials:
+            if time.monotonic() > until:
+                raise Stop("The desktop did not respond in time.")
+            wayland.sync()
+        if serials[0] is None:
+            raise Stop("The desktop did not give the keyboard.")
+        wayland.send(layer, 6, serials[0])
+        wayland.send(surface, 1, uints(pixel, 0, 0))
+        wayland.send(surface, 6)
+        wayland.sync()
+        wayland.send(layer, 7)
+        wayland.send(surface, 0)
+        wayland.sync()
+    finally:
+        wayland.close()
+
+
 class _Light:
     """The surface on one monitor."""
 
@@ -44,7 +100,6 @@ class _Light:
             self._closed = self._ready = False
             compositor = wayland.bind("wl_compositor", 4)
             subcompositor = wayland.bind("wl_subcompositor", 1)
-            memory = wayland.bind("wl_shm", 1)
             stretcher = wayland.bind("wp_viewporter", 1)
             shell = wayland.bind("zwlr_layer_shell_v1", 4)
             names = {}
@@ -63,30 +118,10 @@ class _Light:
 
             clear = bytes(4)
             pictures = _pixels(_SIZE)
-            data = clear + b"".join(pictures)
-            fd = shared(data)
-            try:
-                pool = wayland.new()
-                wayland.send(memory, 0, uints(pool, len(data)), fd)
-            finally:
-                os.close(fd)
-
-            def buffer(offset, size):
-                new = wayland.new()
-                wayland.send(pool, 0, uints(new, offset, size, size, size * 4, 0))
-                return new
-
-            empty = buffer(0, 1)
-            self._buffers = [buffer(len(clear) + i * len(pictures[0]), _SIZE) for i in range(_STEPS)]
-
-            def surface():
-                new, nowhere = wayland.new(), wayland.new()
-                wayland.send(compositor, 0, uints(new))
-                wayland.send(compositor, 1, uints(nowhere))
-                wayland.send(new, 5, uints(nowhere))  # no click ever ends here
-                return new
-
-            self._base, self._light = surface(), surface()
+            pool = _pool(wayland, clear + b"".join(pictures))
+            empty = _buffer(wayland, pool, 0, 1)
+            self._buffers = [_buffer(wayland, pool, len(clear) + i * len(pictures[0]), _SIZE) for i in range(_STEPS)]
+            self._base, self._light = _surface(wayland, compositor), _surface(wayland, compositor)
 
             def configure(opcode, payload):
                 if opcode == 1:

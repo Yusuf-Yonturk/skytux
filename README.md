@@ -33,7 +33,8 @@ Some windows are always blocked: password managers, password prompts, the lock s
 permission dialogs, SkyTux's permission window and the Claude desktop app.
 
 Windows you have not allowed are painted black in the pictures. If you move the mouse, the current action stops, but the
-assistant can start another one. To stop it completely, stop the assistant or end the screen sharing in the panel.
+assistant can start another one. To stop it completely, stop the assistant or, on KDE Plasma and GNOME, end the
+screen sharing in the panel.
 
 After five minutes without a request, SkyTux stops sharing the screen, mouse and keyboard, and shares them again with the
 next one. It keeps sharing them if the desktop would have to ask you again.
@@ -106,6 +107,8 @@ rm -r ~/.local/share/gnome-shell/extensions/skytux@yusuf-yonturk.github.io   # G
   into the focused text field.
 - By default Hyprland lets every program use the screen, mouse and keyboard without asking. There, SkyTux's own question
   is the only one.
+- On Hyprland, SkyTux cannot see small pop-ups of other applications, such as tooltips. A click can land on one. Menus of
+  X11 applications do not work there yet.
 - Applications are recognized by the name they report, and the built-in lists of terminals and password managers are
   incomplete. Deny anything you do not want the assistant to use.
 
@@ -113,7 +116,8 @@ rm -r ~/.local/share/gnome-shell/extensions/skytux@yusuf-yonturk.github.io   # G
 
 - `windows` lists the open windows and their permissions. It shows titles only for allowed applications, and says which
   window your mouse is over.
-- `open` starts an installed application, or brings it to the front. It needs a systemd user session.
+- `open` starts an installed application, or brings it to the front. On KDE Plasma and GNOME this needs a systemd user
+  session.
 - `screenshot` returns one window, or the whole monitor with everything you have not allowed painted black. On Hyprland
   it returns only single windows, because menus of other applications could not be painted over. If you put
   your mouse on something in it, the assistant learns where, so you can say "click this".
@@ -128,8 +132,8 @@ Input and video go through the XDG desktop portal (RemoteDesktop and ScreenCast)
 window positions come from a short KWin script that is loaded over D-Bus. On GNOME, they come from the extension.
 
 Hyprland's portal does not offer mouse and keyboard, so SkyTux does not use it there. Window positions come from
-Hyprland's command socket, pictures from `grim`, and input goes through a virtual mouse and keyboard. While a launcher
-or another panel has the keyboard, SkyTux does not type.
+Hyprland's command socket, pictures from `grim`, and input goes through a virtual mouse and keyboard. While a launcher or
+the lock screen has the keyboard, SkyTux does not type. Before it acts in a window, it closes a menu you have open.
 
 It does not need root or `uinput`. After the session ends nothing keeps running except the GNOME extension and the
 applications it opened.

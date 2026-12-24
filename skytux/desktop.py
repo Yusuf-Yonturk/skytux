@@ -96,8 +96,15 @@ class Desktop:
                 raise Stop("The window did not become visible and active.") from None
             raise
 
+    def clear(self, job):
+        """Make sure that what is typed goes to the active window, on a desktop that does not tell if it would."""
+        self.connect(job)
+        self._shell.clear(job)
+
     def _enter(self, job, window_id):
         """Give the window the focus by moving the mouse into it, the way a person does where the focus follows it."""
+        if self.look(job).active is None:
+            self._shell.clear(job)
         with self.glowing(job):
             for _ in range(3):
                 window = self.look(job).window(window_id)
@@ -382,7 +389,8 @@ class Desktop:
         for index, char in enumerate(text):
             name = special.get(char)
             code = gdk.keyval_from_name(name) if name else gdk.unicode_to_keyval(ord(char))
-            due = time.monotonic() - checked >= _RECHECK
+            # Hyprland answers quickly, and nothing else keeps the text out of a lock screen that comes up.
+            due = self._shell.warps or time.monotonic() - checked >= _RECHECK
             self._keys(job, (code,), guard if due else None, "during" if index else "before")
             if due:
                 checked = time.monotonic()

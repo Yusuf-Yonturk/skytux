@@ -11,7 +11,7 @@ _NEVER = frozenset("""
     dashlane nordpass qtpass buttercup goldwarden roboform authenticator yubioath keysmith
 """.split())
 _NEVER_PREFIXES = ("keepass", "kwallet", "pinentry", "kscreenlocker", "kdesu", "kded", "polkit",
-                   "ksecret", "secretprompt", "keeperpassword", "anthropic", "claude", "hyprland", "hyprpolkit")
+                   "ksecret", "secretprompt", "keeperpassword", "anthropic", "claude", "hyprland", "hyprpolkit", "policykit", "soteria")
 # These, or a terminal panel inside them, run commands or change the system, which the question points out.
 _RISKY = frozenset("""
     konsole yakuake kitty alacritty foot footclient wezterm ghostty ptyxis terminal terminator tilix blackbox

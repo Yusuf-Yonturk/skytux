@@ -12,15 +12,13 @@ import shutil
 import socket
 import subprocess
 import time
-from dataclasses import replace
 
-from .halo import Halo
+from .halo import Halo, take_keyboard
 from .model import Job, Rect, Scene, Stop, Window
 from .policy import chord
 from .wayland import Wayland, fixed, shared, uints
 
 _LOST = "The desktop session was lost. Try again."
-_SETTLING = 0.4  # seconds in which windows may still slide to the place Hyprland already reports
 
 
 class Socket:
@@ -104,16 +102,51 @@ def _screen(monitor):
     return Rect(monitor["x"], monitor["y"], round(width / monitor["scale"]), round(height / monitor["scale"]))
 
 
-# How launchers and panels deal with the keyboard, which hyprctl does not list: 1 always takes it, 2 when it opens.
+# How launchers and panels deal with the keyboard, which hyprctl does not list: 1 always takes it, 2 when it opens or is touched.
 _GRABS = ("repl (function() local t = {} for _, l in ipairs(hl.get_layers()) do if l.mapped then "
           "t[#t + 1] = l.address .. '=' .. l.keyboard_interactivity end end return table.concat(t, ' ') end)()")
 
 
-def _takes_keyboard(layer, screen, mode):
-    """Whether typing would go into this layer. A narrow panel along an edge is always there and rarely wants it."""
-    along, across = sorted((layer["w"] / screen.width, layer["h"] / screen.height), reverse=True)
-    panel = along >= 0.9 and min(layer["w"], layer["h"]) <= 100 and across < 0.5
-    return mode == 1 or (mode == 2 and not panel)
+def _settling(link):
+    """Seconds in which windows may still be on their way to the place Hyprland already reports."""
+    enabled, animations = link.read(None, "getoption animations:enabled", "animations")
+    if not enabled.get("bool", enabled.get("int", 1)):
+        return 0.05
+    settings = {entry["name"]: entry for entry in animations[0]}
+    seconds = 0.05
+    for chain in (("windowsMove", "windows", "global"), ("windowsIn", "windows", "global"), ("workspaces", "global"),
+                  ("workspacesIn", "workspaces", "global"), ("specialWorkspace", "workspaces", "global")):
+        # What the user has not set comes from the next one.
+        used = next((settings[name] for name in chain if settings[name]["overridden"]), None)
+        if used is None or used["enabled"]:
+            seconds = max(seconds, 0.05 + (used["speed"] / 10 if used else 0.8))
+    return min(1.5, seconds)
+
+
+# How launchers and panels deal with the keyboard, which hyprctl does not list: 1 always takes it, 2 when it opens or is touched.
+_GRABS = ("repl (function() local t = {} for _, l in ipairs(hl.get_layers()) do if l.mapped then "
+          "t[#t + 1] = l.address .. '=' .. l.keyboard_interactivity end end return table.concat(t, ' ') end)()")
+
+
+def _settling(link):
+    """Seconds in which windows may still be on their way to the place Hyprland already reports."""
+    enabled, animations = link.read(None, "getoption animations:enabled", "animations")
+    if not enabled.get("bool", enabled.get("int", 1)):
+        return 0.05
+    speeds = [entry["speed"] / 10 for entry in animations[0]
+              if entry["name"] in ("global", "windows", "windowsMove", "windowsIn", "workspaces", "workspacesIn",
+                                   "specialWorkspace") and entry["enabled"]]
+    return min(1.5, max(speeds, default=0.8) + 0.05)
+
+
+def _box(layer):
+    return Rect(layer["x"], layer["y"], layer["w"], layer["h"])
+
+
+def _layers(layers, levels=("0", "1", "2", "3")):
+    """The visible layers from bottom to top. A fullscreen window hides panels without closing them."""
+    return [layer for level in levels for monitor in layers.values() for layer in monitor["levels"].get(level, ())
+            if layer.get("alpha", 1) > 0]
 
 
 class Hyprland:
@@ -130,30 +163,60 @@ class Hyprland:
         self.glow = Halo(link)
         self._places = None
         self._moved = 0
+        try:
+            self._settling = _settling(link)
+        except (KeyError, TypeError, AttributeError, IndexError):
+            self._settling = 0.85
+        self._calm = frozenset()
 
     def look(self, job):
         try:
-            clients, layers, monitors, active, pointer = self.socket.read(
-                job, "clients", "layers", "monitors", "activewindow", "cursorpos")
-            grabs = dict(entry.split("=") for entry in self.socket.ask(_GRABS, job).split())
-            scene = self._scene(clients, layers, monitors, active.get("address"), pointer)
-            for monitor in monitors:
-                for level in layers.get(monitor["name"], {"levels": {}})["levels"].values():
-                    for layer in level:
-                        if _takes_keyboard(layer, _screen(monitor), int(grabs.get(layer["address"], 1))):
-                            return replace(scene, active=None)
-            return scene
+            clients, layers, monitors, active, pointer, locked = self.socket.read(
+                job, "clients", "layers", "monitors", "activewindow", "cursorpos", "locked")
+            modes = self._modes(job)
+            active = active.get("address")
+            point = pointer["x"], pointer["y"]
+            # Hyprland goes on naming a window here while the lock screen or a layer gets what is typed.
+            if locked["locked"] is not False:
+                active = None
+            for layer in _layers(layers):
+                mode = modes.get(layer["address"], 1)
+                if mode == 1 or (mode == 2 and (layer["address"] not in self._calm or _box(layer).contains(point))):
+                    active = None
+            return self._scene(clients, layers, modes, monitors, active, point)
         except (KeyError, TypeError, AttributeError, ValueError, IndexError):
             raise Stop("Hyprland could not answer the desktop query.") from None
 
-    def _scene(self, clients, layers, monitors, active, pointer):
+    def _modes(self, job):
+        entries = (entry.split("=") for entry in self.socket.ask(_GRABS, job).split())
+        return {address: int(mode) for address, mode in entries}
+
+    def clear(self, job):
+        """Close a menu that is open anywhere, and take the keyboard back from a panel that was touched.
+
+        Hyprland tells nobody about open menus, but it closes them for a surface that wants the keyboard.
+        """
+        for done in (False, True):
+            layers, locked = self.socket.read(job, "layers", "locked")
+            try:
+                modes = self._modes(job)
+                layers = [(layer["address"], modes.get(layer["address"], 1)) for layer in _layers(layers)]
+                if locked["locked"] is not False or any(mode == 1 for _, mode in layers):
+                    raise Stop("The lock screen, a launcher or a panel has the keyboard.")
+            except (KeyError, TypeError, AttributeError, ValueError):
+                raise Stop("Hyprland could not answer the desktop query.") from None
+            if not done:
+                take_keyboard(self.socket.display)
+        self._calm = frozenset(address for address, mode in layers if mode == 2)
+
+    def _scene(self, clients, layers, modes, monitors, active, pointer):
         monitors = [m for m in monitors if not m.get("disabled") and m["width"] and m["height"]]
         normal = {m["activeWorkspace"]["address"] for m in monitors}
         special = {m["specialWorkspace"]["address"] for m in monitors} - {""}
         ranked = []
         for client in clients:
             place = client["workspace"]["address"]
-            shown = (client["mapped"] and not client["hidden"]
+            shown = (client["mapped"] and not client["hidden"] and client["acceptsInput"]
                      and (client["pinned"] or place in normal or place in special))
             floating, full = client["floating"], client["fullscreen"] != 0
             # What Hyprland draws later lies on top. Within one of these groups the list is already in that order.
@@ -165,21 +228,24 @@ class Hyprland:
             ranked.append((rank, window))
         windows = [window for _, window in sorted(ranked, key=lambda entry: entry[0])]
         # Panels, launchers and notifications belong to no application the user could allow, hence no pid.
-        for monitor in layers.values():
-            for level in ("2", "3"):
-                for layer in monitor["levels"].get(level, ()):
-                    if layer["namespace"] != Halo.name and layer["w"] > 0 and layer["h"] > 0:
-                        windows.append(Window(f"layer {layer['address']}", layer["namespace"] or "layer", "", 0,
-                                              Rect(layer["x"], layer["y"], layer["w"], layer["h"]), True, popup=True))
+        screens = tuple(map(_screen, monitors))
+        for layer in _layers(layers, ("2", "3")):
+            box = _box(layer)
+            # One over the whole monitor that never wants the keyboard is decoration, such as round corners, and
+            # lets clicks through. Hyprland does not tell.
+            decoration = modes.get(layer["address"]) == 0 and any(
+                box.width >= screen.width and box.height >= screen.height for screen in screens)
+            if layer["namespace"] != Halo.name and not decoration and box.width > 0 and box.height > 0:
+                windows.append(Window(f"layer {layer['address']}", layer["namespace"] or "layer", "", 0, box, True,
+                                      popup=True))
         # Hyprland reports where a window is going to be, not that it is still on its way.
         places = {w.id: w.frame for w in windows if w.shown and not w.popup}, normal, special
         now = time.monotonic()
         if self._places is not None and places != self._places:
             self._moved = now
         self._places = places
-        effects = frozenset(("maximize",)) if now - self._moved < _SETTLING else frozenset()
-        return Scene(tuple(windows), active, (pointer["x"], pointer["y"]),
-                     tuple(map(_screen, monitors)), effects)
+        effects = frozenset(("maximize",)) if now - self._moved < self._settling else frozenset()
+        return Scene(tuple(windows), active, pointer, screens, effects)
 
     def activate(self, job, window_id):
         address = _address(window_id)
@@ -368,6 +434,9 @@ class Hands:
             job.sleep(0.05)  # X11 programs hear of it over a detour
 
     def key(self, keysym, state, job):
+        import gi
+
+        gi.require_version("Gdk", "3.0")
         from gi.repository import Gdk
 
         name = Gdk.keyval_name(keysym)
@@ -416,15 +485,27 @@ class Pictures:
         self._socket = link
 
     def picture(self, job, window):
+        until = time.monotonic() + 1.5
+        while True:
+            clients, monitors = self._socket.read(job, "clients", "monitors")
+            client = next((client for client in clients if client["address"] == window.id), None)
+            if client is None:
+                raise Stop("The target window closed.")
+            image = self._take(job, str(client["stableId"]))
+            scale = next((m["scale"] for m in monitors if m["id"] == client["monitor"]), None)
+            # While a window changes its size, places in the picture do not match places in the window.
+            if scale is None or all(abs(pixels - size * scale) <= 2 for pixels, size in zip(image.size, client["size"])):
+                return image
+            if time.monotonic() > until:
+                raise Stop("The windows kept moving.")
+            job.sleep(0.03)
+
+    def _take(self, job, name):
         from PIL import Image
 
-        clients, = self._socket.read(job, "clients")
-        name = next((client["stableId"] for client in clients if client["address"] == window.id), None)
-        if name is None:
-            raise Stop("The target window closed.")
         try:
             result = subprocess.run(
-                ["grim", "-t", "ppm", "-T", str(name), "-"], stdin=subprocess.DEVNULL, capture_output=True,
+                ["grim", "-t", "ppm", "-T", name, "-"], stdin=subprocess.DEVNULL, capture_output=True,
                 timeout=max(0.1, min(5, job.left)), env={**os.environ, "WAYLAND_DISPLAY": self._socket.display})
             job.check()
             if result.returncode:
