@@ -254,6 +254,7 @@ class Desktop:
         self.picture_hook = None
         self.during_hook = None
         self.effects = frozenset()
+        self.warps = False
         self.opens = ()
         self.open_hook = lambda: None
 
@@ -275,7 +276,10 @@ class Desktop:
         self.open_hook()
         return (name,)
 
-    def picture(self, job, patience=0.2):
+    def area(self, window):
+        return self.monitor
+
+    def picture(self, job, patience=0.2, window=None):
         self.trace.append("picture")
         shade = self.picture_hook() if self.picture_hook else 230
         return Image.new("RGB", (100, 80), (shade,) * 3)
@@ -981,7 +985,7 @@ class PilotTests(unittest.TestCase):
         self.desktop.windows = (replace(TARGET, app="brave-browser"),)
         start = self.clock.now
 
-        def picture(job, patience=0.2):
+        def picture(job, patience=0.2, window=None):
             image = Image.new("RGB", (100, 80), (230,) * 3)
             if int((self.clock.now - start) / 0.11) % 2:
                 image.paste((0, 0, 0), (30, 5, 32, 20))
@@ -1140,7 +1144,7 @@ class PilotTests(unittest.TestCase):
         self.assertEqual(picture.getpixel((35, 25)), (0, 0, 0))
 
     def test_browser_page_is_awaited_while_the_tab_icon_turns(self):
-        def picture(job, patience=0.2):
+        def picture(job, patience=0.2, window=None):
             age = self.clock.now - start
             image = Image.new("RGB", (100, 80), (40 if age < 0.2 else 90 if age < loaded else 230,) * 3)
             if age < loaded:
@@ -1371,13 +1375,22 @@ class MCPTests(unittest.TestCase):
     def test_runtime_source_has_no_forbidden_imports_or_calls(self):
         banned = {"subprocess", "socket", "urllib", "http", "ctypes", "uinput"}
         calls = banned | {"exec", "eval", "system", "popen", "__import__", "ScreenShot2"}
+        # Hyprland takes requests on local sockets, and grim makes its pictures. Neither reaches the network.
+        local = {"hyprland.py": {"socket", "subprocess"}, "wayland.py": {"socket"}}
         source = Path(__file__).resolve().parents[1] / "skytux"
         for path in source.rglob("*.py"):
             with self.subTest(path=path.name):
                 tree = ast.parse(path.read_text(encoding="utf-8"))
+                needed = local.get(path.name, set())
                 for node in ast.walk(tree):
-                    if isinstance(node, ast.Import):
-                        self.assertFalse({item.name.split(".")[0] for item in node.names} & banned)
+                    if (needed and isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                            and isinstance(node.func.value, ast.Name) and node.func.value.id in needed):
+                        first = ast.unparse(node.args[0])
+                        self.assertIn((node.func.value.id, node.func.attr), {("socket", "socket"), ("subprocess", "run")})
+                        self.assertTrue(first == "socket.AF_UNIX" or first.startswith("['grim', "), first)
+                        self.assertNotIn("shell", {keyword.arg for keyword in node.keywords})
+                    elif isinstance(node, ast.Import):
+                        self.assertFalse({item.name.split(".")[0] for item in node.names} & (banned - needed))
                     elif isinstance(node, ast.ImportFrom) and node.module:
                         self.assertNotIn(node.module.split(".")[0], banned)
                     elif isinstance(node, ast.Call):

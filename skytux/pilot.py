@@ -76,6 +76,7 @@ class Pilot:
         self._growing = []
         self._consent = consent
         self._left = None  # where the last action left the mouse
+        self._hand = None  # the window the last action ended in, where a menu may be open on purpose
         self._settled = None  # the frame that ended the last wait, if it can serve as the result
 
     @contextmanager
@@ -128,6 +129,19 @@ class Pilot:
                                  if w.shown and not w.popup and old.get((w.id, w.pid)) != new[w.id, w.pid])
         self._last_scene = scene
         return scene
+
+    def _show(self, job, window_id):
+        """Bring the window to the front. Returns where the mouse is then, if that takes the mouse along."""
+        if not self.desktop.warps:
+            self.desktop.show(job, window_id)
+            return None
+        self._hand = None
+        before = self._look(job).pointer
+        self.desktop.show(job, window_id)
+        after = self._look(job).pointer
+        if math.dist(before, after) > 3:
+            self._left = after
+        return after
 
     def _unlocked(self, job):
         job.check()
@@ -188,8 +202,10 @@ class Pilot:
                     found = old[-1]
             if found is None:
                 continue
+            if self.desktop.warps and not self.policy.allows(found):
+                return [_text("Its window is open."), *self.windows(job)]  # the mouse stays out of it
             try:
-                self.desktop.show(job, found.id)
+                self._show(job, found.id)
             except Stop:
                 job.check()  # a splash screen may not take the focus, or be gone already
                 continue
@@ -240,7 +256,7 @@ class Pilot:
                     raise _TargetMoved("The target window moved.")
             if guard is not None:
                 guard(before, "before")
-            image = self.desktop.picture(job, patience)
+            image = self.desktop.picture(job, patience, current)
             after = self._look(job)
             self._unlocked(job)
             if after.effects & _MOVING:
@@ -255,7 +271,7 @@ class Pilot:
                     continue
             if guard is not None:
                 guard(after, "before")
-            return render(image, self.desktop.monitor, before, after, self.policy, current, image_id)
+            return render(image, self.desktop.area(current), before, after, self.policy, current, image_id)
         raise Stop("The windows kept moving.")
 
     def _image(self, job, target, pointed=None):
@@ -326,7 +342,7 @@ class Pilot:
         if window is not None:
             target = self._window(scene, window)
             if not target.shown or not self.policy.belongs(scene.window(scene.active), target, scene):
-                self.desktop.show(job, target.id)
+                self._show(job, target.id)
                 job.sleep(0.08)
         return self._image(job, target, pointed)
 
@@ -442,7 +458,7 @@ class Pilot:
         with self._permission(job, found, steps), self.desktop.glowing(job):
             scene = self._connect(job)
             if scene.active != found.id:
-                self.desktop.show(job, found.id)
+                self._show(job, found.id)
             scene = self._before_frame(job, found)
             target = self._window(scene, found.id, found)
             if any(s["do"] in _INPUT for s in steps) and any(
@@ -477,8 +493,19 @@ class Pilot:
             scene = self._look(job)
             current = self._window(scene, target.id, target)
             self._unlocked(job)
-            if not current.shown or not self.policy.belongs(scene.window(scene.active), current, scene):
-                self.desktop.show(job, target.id)
+            away = False
+            if self.desktop.warps:
+                # A menu of another application may be open, or a panel may have the keyboard. Only a menu that the
+                # assistant has opened itself may stay.
+                if unseen or scene.active is None or self._hand != target.id or self._left is None or math.dist(pointer, self._left) > 3:
+                    self.desktop.clear(job)
+                    scene = self._look(job)
+                    current = self._window(scene, target.id, target)
+                away = not self.policy.belongs(scene.at(scene.pointer), current, scene)
+                self._hand = target.id
+            if away or not current.shown or not self.policy.belongs(scene.window(scene.active), current, scene):
+                pointer = self._show(job, target.id) or pointer
+                self._hand = target.id
                 self._before_frame(job, target)  # showing it may slide to another desktop
             baseline = None
             since, pace = time.monotonic(), _OTHER
@@ -532,7 +559,7 @@ class Pilot:
                     try:
                         self._input(job, step, point, end, input_guard)
                     except Taken:
-                        self._left = None
+                        self._left = self._hand = None
                         raise
                     except Stop:
                         if partial and point is not None:

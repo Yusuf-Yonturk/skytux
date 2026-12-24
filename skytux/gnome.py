@@ -12,6 +12,7 @@ class Gnome:
 
     wheel = 1  # axis steps in one notch of the mouse wheel
     relative = True  # GNOME divides absolute positions by the monitor's scale, and the portal refuses to correct that
+    warps = False
     glow = None
 
     def __init__(self, bus):
