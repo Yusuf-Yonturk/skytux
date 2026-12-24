@@ -65,6 +65,7 @@ return true;
 class KWin:
     wheel = 10  # axis steps in one notch of the mouse wheel
     relative = False
+    warps = False
 
     def __init__(self, bus):
         self.bus = bus

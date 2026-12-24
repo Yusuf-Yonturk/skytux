@@ -54,9 +54,10 @@ def _expand(line, info):
             if not re.fullmatch("%[fFuUdDnNvmi]", part)]
 
 
-def start(bus, job, info):
-    """Start it as a unit of its own, so that it outlives this program and cannot write into its output."""
-    glib = bus.glib
+def command(info):
+    """The program's path, its command line and the folder to start it in."""
+    from gi.repository import GLib as glib
+
     if info.get_boolean("Terminal"):
         raise Stop("This application runs in a terminal. Open a terminal instead.")
     try:
@@ -67,13 +68,20 @@ def start(bus, job, info):
     program = line and glib.find_program_in_path(line[0])
     if not program:
         raise Stop("This application cannot be started.")
+    return program, line, info.get_string("Path")
+
+
+def start(bus, job, info):
+    """Start it as a unit of its own, so that it outlives this program and cannot write into its output."""
+    glib = bus.glib
+    program, line, folder = command(info)
     variant = glib.Variant
     properties = [("Description", variant("s", info.get_name())), ("CollectMode", variant("s", "inactive-or-failed")),
                   ("ExitType", variant("s", "cgroup")),  # many launchers start the application and exit
                   # systemd would fill in variables here, which a desktop file does not ask for.
                   ("ExecStart", variant("a(sasb)", [(program, [part.replace("$", "$$") for part in line], False)]))]
-    if info.get_string("Path"):
-        properties.append(("WorkingDirectory", variant("s", "-" + info.get_string("Path"))))
+    if folder:
+        properties.append(("WorkingDirectory", variant("s", "-" + folder)))
     systemd = "org.freedesktop.systemd1"
     try:
         bus.call(systemd, "/org/freedesktop/systemd1", f"{systemd}.Manager", "StartTransientUnit",

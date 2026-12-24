@@ -597,6 +597,7 @@ class GlowTests(unittest.TestCase):
 class FakeDesktopBackend:
     wheel = 10
     relative = False
+    warps = False
     glow = None
 
     def __init__(self):

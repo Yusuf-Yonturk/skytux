@@ -96,6 +96,8 @@ def ask(job, window, tier, steps=None, raise_window=lambda: None):
     dialog = Gtk.Dialog(title=words["title"])
     dialog.set_keep_above(True)
     dialog.set_type_hint(Gdk.WindowTypeHint.DIALOG)
+    if os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
+        dialog.set_resizable(False)  # Hyprland makes room for other windows by squeezing the ones the user has open
     choices = {1: "now", 2: "app", 3: "all"}
     buttons = [dialog.add_button(words[name], response)
                for response, name in ((Gtk.ResponseType.REJECT, "deny"), (1, "now"), (2, "app"), (3, "every"))]

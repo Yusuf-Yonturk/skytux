@@ -11,7 +11,7 @@ _NEVER = frozenset("""
     dashlane nordpass qtpass buttercup goldwarden roboform authenticator yubioath keysmith
 """.split())
 _NEVER_PREFIXES = ("keepass", "kwallet", "pinentry", "kscreenlocker", "kdesu", "kded", "polkit",
-                   "ksecret", "secretprompt", "keeperpassword", "anthropic", "claude")
+                   "ksecret", "secretprompt", "keeperpassword", "anthropic", "claude", "hyprland", "hyprpolkit")
 # These, or a terminal panel inside them, run commands or change the system, which the question points out.
 _RISKY = frozenset("""
     konsole yakuake kitty alacritty foot footclient wezterm ghostty ptyxis terminal terminator tilix blackbox
@@ -77,7 +77,7 @@ def tier(app):
     return "plain"
 
 
-def _chord(parts):
+def chord(parts):
     normalized = tuple(_ALIASES.get(part.casefold(), part.casefold()) for part in parts)
     return frozenset(normalized[:-1]), normalized[-1]
 
@@ -103,7 +103,7 @@ def read_shortcuts():
             parts = binding.strip().split("+")
             if not all(parts) or any("\ufffd" in part for part in parts):
                 continue
-            modifiers, key = _chord(parts)
+            modifiers, key = chord(parts)
             if (modifiers <= _MODIFIERS and len(modifiers) == len(parts) - 1
                     and key not in _MODIFIERS | {"none"} and re.fullmatch(r"[^\s]|[a-z0-9_]+", key)):
                 shortcuts.add((modifiers, key))
@@ -136,7 +136,7 @@ def read_gnome_shortcuts():
                 if found:
                     held = [part.replace("Control", "ctrl").replace("Primary", "ctrl")
                             for part in re.findall(r"<(\w+)>", found[1])]
-                    shortcuts.add(_chord([*held, found[2]]))
+                    shortcuts.add(chord([*held, found[2]]))
     return shortcuts
 
 
@@ -187,7 +187,7 @@ class Policy:
 
         if not _plain(key, 100):
             raise Stop("Invalid key.")
-        modifiers, name = _chord(parse(key))
+        modifiers, name = chord(parse(key))
         if ("super" in modifiers or name == "f12"
                 or (modifiers & {"ctrl", "alt"} and re.fullmatch(r"f[0-9]+", name))
                 or ("alt" in modifiers and (modifiers != {"alt"} or name not in {"left", "right"}))
@@ -211,7 +211,7 @@ class Policy:
         inputs = [step for step in steps if step["do"] not in ("wait", "wait_stable")]
         if not inputs:
             return
-        keys = [_chord(parse(step["key"])) if step["do"] == "key" else None for step in inputs]
+        keys = [chord(parse(step["key"])) if step["do"] == "key" else None for step in inputs]
         if tier(app) != "risky" and all(key in {(frozenset(), name) for name in ("pageup", "pagedown", "home", "end")} for key in keys):
             return
         # A page can catch other shortcuts, but a new tab always takes the text itself. After Return that is over: the

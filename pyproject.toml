@@ -5,10 +5,10 @@ build-backend = "hatchling.build"
 [project]
 name = "skytux"
 version = "0.1.0"
-description = "Computer use for KDE Plasma and GNOME on Wayland: a local MCP server that lets an AI assistant see and control the windows you allow"
+description = "Computer use for KDE Plasma, GNOME and Hyprland on Wayland: a local MCP server that lets an AI assistant see and control the windows you allow"
 readme = "README.md"
 authors = [{ name = "Yusuf Yontürk" }]
-keywords = ["computer-use", "mcp", "mcp-server", "claude-code", "desktop-automation", "linux", "wayland", "kde", "plasma", "kwin", "gnome", "skydive"]
+keywords = ["computer-use", "mcp", "mcp-server", "claude-code", "desktop-automation", "linux", "wayland", "kde", "plasma", "kwin", "gnome", "hyprland", "skydive"]
 requires-python = ">=3.11"
 license = "GPL-3.0-or-later"
 dependencies = ["Pillow", "PyGObject"]

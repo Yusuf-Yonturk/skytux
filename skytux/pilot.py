@@ -129,6 +129,18 @@ class Pilot:
         self._last_scene = scene
         return scene
 
+    def _show(self, job, window_id):
+        """Bring the window to the front. Returns where the mouse is then, if that takes the mouse along."""
+        if not self.desktop.warps:
+            self.desktop.show(job, window_id)
+            return None
+        before = self._look(job).pointer
+        self.desktop.show(job, window_id)
+        after = self._look(job).pointer
+        if math.dist(before, after) > 3:
+            self._left = after
+        return after
+
     def _unlocked(self, job):
         job.check()
         if self.desktop.locked(job):
@@ -188,7 +200,7 @@ class Pilot:
             if found is None:
                 continue
             try:
-                self.desktop.show(job, found.id)
+                self._show(job, found.id)
             except Stop:
                 job.check()  # a splash screen may not take the focus, or be gone already
                 continue
@@ -239,7 +251,7 @@ class Pilot:
                     raise _TargetMoved("The target window moved.")
             if guard is not None:
                 guard(before, "before")
-            image = self.desktop.picture(job, patience)
+            image = self.desktop.picture(job, patience, current)
             after = self._look(job)
             self._unlocked(job)
             if after.effects & _MOVING:
@@ -254,7 +266,7 @@ class Pilot:
                     continue
             if guard is not None:
                 guard(after, "before")
-            return render(image, self.desktop.monitor, before, after, self.policy, current, image_id)
+            return render(image, self.desktop.area(current), before, after, self.policy, current, image_id)
         raise Stop("The windows kept moving.")
 
     def _image(self, job, target, pointed=None):
@@ -325,7 +337,7 @@ class Pilot:
         if window is not None:
             target = self._window(scene, window)
             if not target.shown or not self.policy.belongs(scene.window(scene.active), target, scene):
-                self.desktop.show(job, target.id)
+                self._show(job, target.id)
                 job.sleep(0.08)
         return self._image(job, target, pointed)
 
@@ -441,7 +453,7 @@ class Pilot:
         with self._permission(job, found, steps), self.desktop.glowing(job):
             scene = self._connect(job)
             if scene.active != found.id:
-                self.desktop.show(job, found.id)
+                self._show(job, found.id)
             scene = self._before_frame(job, found)
             target = self._window(scene, found.id, found)
             if any(s["do"] in _INPUT for s in steps) and any(
@@ -477,7 +489,7 @@ class Pilot:
             current = self._window(scene, target.id, target)
             self._unlocked(job)
             if not current.shown or not self.policy.belongs(scene.window(scene.active), current, scene):
-                self.desktop.show(job, target.id)
+                pointer = self._show(job, target.id) or pointer
                 self._before_frame(job, target)  # showing it may slide to another desktop
             baseline = None
             since, pace = time.monotonic(), _OTHER

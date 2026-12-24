@@ -7,6 +7,7 @@ from . import apps
 from .bus import SessionBus
 from .camera import Camera
 from .gnome import Gnome
+from .hyprland import Hands, Hyprland, Pictures, running
 from .keys import parse
 from .kwin import KWin
 from .model import Job, Stop, Taken
@@ -20,11 +21,22 @@ _RECHECK = 0.03  # seconds of typing before the window is checked again
 
 
 def _shell(bus):
+    socket = running()
+    if socket is not None:
+        return Hyprland(socket)
     names = bus.names()
     for name, kind in (("org.kde.KWin", KWin), ("org.gnome.Shell", Gnome)):
         if name in names:
             return kind(bus)
-    raise Stop("This desktop is not supported. KDE Plasma and GNOME are.")
+    raise Stop("This desktop is not supported. KDE Plasma, GNOME and Hyprland are.")
+
+
+def _free_points(scene, window):
+    """Points spread over the window at which no other window covers it."""
+    frame = window.frame
+    points = [(frame.x + frame.width * (column + 0.5) / 9, frame.y + frame.height * (row + 0.5) / 9)
+              for row in range(9) for column in range(9)]
+    return [point for point in points if (top := scene.at(point)) is not None and top.id == window.id]
 
 
 class Desktop:
@@ -32,14 +44,22 @@ class Desktop:
         if shell is None or portal is None:
             bus = SessionBus()
         self._shell = _shell(bus) if shell is None else shell
+        if portal is None and isinstance(self._shell, Hyprland):
+            portal, camera = Hands(self._shell.socket, self._shell), Pictures(self._shell.socket)
         self._portal = Portal(bus) if portal is None else portal
         self._camera = Camera(self._portal) if camera is None else camera
+        self._lit = False
         self._usable = True
         self._screens = None
 
     @property
     def usable(self):
         return self._usable and self._portal.usable
+
+    @property
+    def warps(self):
+        """Whether showing a window moves the mouse."""
+        return self._shell.warps
 
     def _check(self, job):
         job.check()
@@ -58,9 +78,11 @@ class Desktop:
 
     def show(self, job, window_id):
         self._check(job)
-        deadline = Job(min(1, job.left), job.cancelled)
+        if self._shell.warps:
+            self.connect(job)
+        deadline = Job(min(2 if self._shell.warps else 1, job.left), job.cancelled)
         try:
-            self._shell.activate(deadline, window_id)
+            (self._enter if self._shell.warps else self._shell.activate)(deadline, window_id)
             while True:
                 scene = self.look(deadline)
                 # The desktop gives the focus to a dialog the window has open instead of the window itself.
@@ -74,19 +96,55 @@ class Desktop:
                 raise Stop("The window did not become visible and active.") from None
             raise
 
+    def _enter(self, job, window_id):
+        """Give the window the focus by moving the mouse into it, the way a person does where the focus follows it."""
+        with self.glowing(job):
+            for _ in range(3):
+                window = self.look(job).window(window_id)
+                if window is None:
+                    raise Stop("The window is no longer available.")
+                if window.shown:
+                    self._shell.lift(job, window_id)
+                scene = self.look(job)
+                window = scene.window(window_id)
+                if window is None:
+                    raise Stop("The window is no longer available.")
+                free = _free_points(scene, window)
+                under = scene.at(scene.pointer)
+                if free and (under is None or under.id != window_id):
+                    self._travel(job, scene.pointer, min(free, key=lambda point: math.dist(point, scene.pointer)))
+                    until = time.monotonic() + 0.15
+                    while time.monotonic() < until:
+                        if self.look(job).active == window_id:
+                            return
+                        job.sleep(0.01)
+                elif window.shown and scene.active == window_id:
+                    return
+                # Now the desktop has to do it, and that throws the mouse into the middle. Go there first.
+                self._travel(job, self.look(job).pointer, (window.frame.x + window.frame.width / 2,
+                                                          window.frame.y + window.frame.height / 2))
+                self._shell.activate(job, window_id)
+
+    def _travel(self, job, start, end):
+        if self.monitor.contains(end):
+            self._send(job, self._glide(job, start, end), end)
+
     def raise_own(self, job):
         """Bring this program's own window to the front."""
         try:
             for window in self._shell.look(job).windows:
                 if window.pid == os.getpid():
-                    self._shell.activate(job, window.id)
+                    (self._shell.lift if self._shell.warps else self._shell.activate)(job, window.id)
         except Stop:
             job.check()
 
     def open(self, job, name):
         self._check(job)
         info = apps.find(name)
-        apps.start(self._shell.bus, job, info)
+        if isinstance(self._shell, Hyprland):
+            self._shell.start(job, *apps.command(info))
+        else:
+            apps.start(self._shell.bus, job, info)
         return apps.names(info)
 
     def connect(self, job):
@@ -107,9 +165,18 @@ class Desktop:
     def monitor(self):
         return self._portal.monitor
 
-    def picture(self, job, patience=0.2):
+    def area(self, window):
+        """What a picture of this window shows, before anything is cut off."""
+        return window.frame if isinstance(self._shell, Hyprland) else self.monitor
+
+    def picture(self, job, patience=0.2, window=None):
         self.connect(job)
-        image = self._camera.picture(job, patience)
+        if isinstance(self._shell, Hyprland):
+            if window is None:
+                raise Stop("On Hyprland there are only pictures of single windows. Call windows and give an id.")
+            image = self._camera.picture(job, window)
+        else:
+            image = self._camera.picture(job, patience)
         self._check(job)
         return image
 
@@ -117,10 +184,11 @@ class Desktop:
     def glowing(self, job):
         """Light up the mouse, where the desktop can do that, so that the user sees who is moving it."""
         glow = self._shell.glow
-        if glow is None:
+        if glow is None or self._lit:
             yield
             return
         taken = False
+        self._lit = True
         glow.on(job)
         try:
             yield
@@ -128,6 +196,7 @@ class Desktop:
             taken = True
             raise
         finally:
+            self._lit = False
             glow.off(now=taken)
 
     def rest(self):
@@ -305,6 +374,8 @@ class Desktop:
             if self._shell.type(job, text, scene.active):
                 guard(self.look(job), "during")
                 return
+        if isinstance(self._shell, Hyprland):
+            self._portal.prepare(text, job)
         gdk = self._gdk()
         checked = -_RECHECK
         special = {"\n": "Return", "\t": "Tab"}
