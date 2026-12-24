@@ -68,7 +68,8 @@ def tier(app):
     """What the user is told about an application: "plain", "risky", or "never" because it is off limits."""
     name = app.casefold()
     parts = re.findall(r"[a-z0-9]+", name)
-    if (not parts or name == "skytux" or "gnome-shell" in name or "gnome.shell" in name or is_portal(app) or {"proton", "pass"} <= set(parts)
+    # KWin's own windows: on Plasma 6.7 the lock screen reports this name.
+    if (not parts or name in ("skytux", "kwin_wayland") or "gnome-shell" in name or "gnome.shell" in name or is_portal(app) or {"proton", "pass"} <= set(parts)
             or any(part in _NEVER or part.startswith(_NEVER_PREFIXES) or part.endswith("askpass") for part in parts)):
         return "never"
     if ("cosmic-term" in name or "gnome.console" in name
