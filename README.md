@@ -1,5 +1,7 @@
 # SkyTux
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-yusuf-yonturk-skytux-79469ac3/badge.svg)](https://www.tensorblock.co/mcp/servers/github-yusuf-yonturk-skytux-79469ac3)
+
 An open-source alternative to OpenAI Skydive for Claude Code on Linux. SkyTux lets Claude see and use the windows on
 your KDE Plasma 6, GNOME or Hyprland desktop. It is a local [MCP](https://modelcontextprotocol.io) server: Claude asks for
 a picture of a window, then clicks, types, scrolls and presses keys in it. It can also start applications. You see it
@@ -125,6 +127,7 @@ rm -r ~/.local/share/gnome-shell/extensions/skytux@yusuf-yonturk.github.io   # G
   Before each step it checks that the window is still in front and has not moved. In an allowed application the assistant
   can press Page Up, Page Down, Home and End without taking a picture first, and in a browser it can open a page in a new
   tab. In terminals, code editors, file managers and system settings it always has to look first.
+  On KDE it can only type characters that your keyboard layout has a key for, and refuses other text.
 
 ## How it works
 

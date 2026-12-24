@@ -157,6 +157,7 @@ class Pilot:
         return target
 
     def windows(self, job):
+        self._unlocked(job)
         windows = []
         scene = self._look(job)
         pointed = self._pointed(scene)

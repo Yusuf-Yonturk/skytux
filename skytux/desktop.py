@@ -354,6 +354,22 @@ class Desktop:
 
         return Gdk
 
+    def _missing(self, text):
+        """The characters that no key of the user's keyboard layout types. The desktop drops them without telling anyone."""
+        gdk = self._gdk()
+        display = gdk.Display.get_default()
+        if display is None:
+            return ""
+        display.sync()  # the layout may have changed
+        keymap = gdk.Keymap.get_for_display(display)
+
+        def typable(char):
+            _, keys = keymap.get_entries_for_keyval(gdk.unicode_to_keyval(ord(char)))
+            # Layouts list the euro sign and others on keys above 255 too, but those do not reach applications.
+            return any(key.keycode <= 255 for key in keys)
+
+        return "".join(char for char in dict.fromkeys(text) if char not in "\n\t" and not typable(char))
+
     def _keys(self, job, codes, guard, phase):
         held = []
         try:
@@ -383,6 +399,9 @@ class Desktop:
                 return
         if isinstance(self._shell, Hyprland):
             self._portal.prepare(text, job)
+        elif missing := self._missing(text):
+            raise Stop(f"None of this text was typed, because the user's keyboard layout has no key for: {missing[:50]}. "
+                       "Do not leave these characters out without telling the user.")
         gdk = self._gdk()
         checked = -_RECHECK
         special = {"\n": "Return", "\t": "Tab"}

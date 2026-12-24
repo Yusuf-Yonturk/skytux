@@ -657,6 +657,7 @@ class WiringTests(unittest.TestCase):
 
     def test_text_is_prepared_in_one_go(self):
         info = self.picture()
+        self.desktop._missing = lambda text: self.fail("Hyprland types with a keyboard of its own")
         with patch.object(Hands, "prepare", autospec=True, side_effect=Hands.prepare) as prepare:
             self.pilot.act(Job(), info["image"], [{"do": "type", "text": "Жщю"}])
         self.assertEqual(prepare.call_args_list[0].args[1], "Жщю")
