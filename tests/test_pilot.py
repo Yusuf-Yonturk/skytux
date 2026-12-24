@@ -65,7 +65,7 @@ class PolicyTests(unittest.TestCase):
             "plain": ("brave-browser", "org.kde.okular", "org.kde.kwrite", "Footage", "vlc"),
             "risky": ("org.kde.konsole", "Alacritty", "org.wezfurlong.wezterm", "com.system76.CosmicTerm",
                      "code-oss", "qterminal", "cool-retro-term", "org.gnome.Builder", "org.kde.dolphin", "org.kde.kate", "Antigravity IDE", "systemsettings", "org.kde.krunner", "xterm", "gnome-terminal-server"),
-            "never": ("plasmashell", "kwalletd6", "org.kde.ksecretd", "gnome-shell", "org.gnome.Shell.Extensions", "org.kde.secretprompter", "ksshaskpass", "QtPass", "org.keepassxc.KeePassXC", "com.anthropic.Claude", "skytux",
+            "never": ("plasmashell", "kwalletd6", "org.kde.ksecretd", "gnome-shell", "org.gnome.Shell.Extensions", "org.kde.secretprompter", "ksshaskpass", "QtPass", "org.keepassxc.KeePassXC", "com.anthropic.Claude", "skytux", "kwin_wayland",
                       "org.freedesktop.impl.portal.desktop.kde", "xdg-desktop-portal-gnome", "Proton Pass", "", " "),
         }.items():
             for name in names:
@@ -354,6 +354,13 @@ class PilotTests(unittest.TestCase):
         content = self.pilot.screenshot(self.clock, window)
         self.assertEqual(content[1]["mimeType"], "image/png")
         return json.loads(content[0]["text"])["image"]
+
+    def test_windows_are_not_listed_while_the_screen_is_locked(self):
+        self.desktop.is_locked = True
+        with self.assertRaisesRegex(Stop, "screen is locked"):
+            self.pilot.windows(self.clock)
+        self.desktop.is_locked = False
+        self.assertTrue(json.loads(self.pilot.windows(self.clock)[0]["text"]))
 
     def test_windows_only_reveals_allowed_titles(self):
         self.desktop.windows = (TARGET, OTHER, replace(OTHER, id="shell", app="plasmashell"),

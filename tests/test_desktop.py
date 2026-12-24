@@ -641,6 +641,7 @@ class DesktopTests(unittest.TestCase):
         self.backend = FakeDesktopBackend()
         self.desktop = Desktop(shell=self.backend, portal=self.backend)
         self.desktop._gdk = lambda: SimpleNamespace(keyval_from_name=lambda name: name, unicode_to_keyval=chr)
+        self.desktop._missing = lambda text: ""
         self.start = (20, 160)
         self.end = (260, 400)
         self.guards = []
@@ -788,6 +789,24 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(self.backend.events, [
             ("key", "Return", 1), ("key", "Return", 0), ("key", "Tab", 1), ("key", "Tab", 0),
         ])
+
+    def test_text_with_characters_the_layout_lacks_is_refused_as_a_whole(self):
+        keycodes = {"a": [38], "b": [56], "@": [11], "€": [443], "£": [443, 12]}
+        keymap = SimpleNamespace(get_entries_for_keyval=lambda key: (
+            key in keycodes, [SimpleNamespace(keycode=code) for code in keycodes.get(key, ())]))
+        display = SimpleNamespace(sync=lambda: None)
+        gdk = SimpleNamespace(keyval_from_name=lambda name: name, unicode_to_keyval=chr,
+                              Display=SimpleNamespace(get_default=lambda: display),
+                              Keymap=SimpleNamespace(get_for_display=lambda _: keymap))
+        self.desktop._gdk = lambda: gdk
+        del self.desktop._missing
+        with self.assertRaisesRegex(Stop, r"no key for: é€🙂\. Do not"):
+            self.desktop.type(Job(), "aéb€é🙂", self.guard)
+        self.assertEqual((self.backend.events, self.guards), ([], []))
+        self.desktop.type(Job(), "a@£\n\t", self.guard)
+        self.assertEqual([event[1] for event in self.backend.events[::2]], ["a", "@", "£", "Return", "Tab"])
+        display = None
+        self.assertEqual(self.desktop._missing("é"), "")
 
     def test_keys_released_in_reverse_order_on_cancellation(self):
         job = Job()

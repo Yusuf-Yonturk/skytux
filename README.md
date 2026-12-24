@@ -111,6 +111,7 @@ rm -r ~/.local/share/gnome-shell/extensions/skytux@yusuf-yonturk.github.io   # G
   Before each step it checks that the window is still in front and has not moved. In an allowed application the assistant
   can press Page Up, Page Down, Home and End without taking a picture first, and in a browser it can open a page in a new
   tab. In terminals, code editors, file managers and system settings it always has to look first.
+  On KDE it can only type characters that your keyboard layout has a key for, and refuses other text.
 
 ## How it works
 
