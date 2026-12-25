@@ -9,13 +9,14 @@ happen on your own screen.
 
 ![SkyTux asking whether the assistant may use a browser, with the risks and four answers](docs/permission.png)
 
-SkyTux itself does not connect to the network or collect data. The pictures do go to the assistant, so its provider
-receives them.
+SkyTux does not collect data. It uses the network for one thing: when a session starts, it asks GitHub for the latest
+version and, only if you agree, installs it. See [Update](#update). The pictures do go to the assistant, so its provider receives them.
 
 This is an early version. On KDE it has only been tested on one machine, with Plasma 6.8 and one monitor at 125% scale.
 On GNOME it has only been tested in a container, with GNOME 51, its text editor and terminal, and one monitor at 100%,
-125% and 200%. Other GNOME versions are not supported yet. On Hyprland it has only been tested with version 0.57.2 in a
-window on another desktop, not in a session of its own. Versions before 0.57 are not supported.
+125% and 200%. The extension also accepts GNOME 46 (Ubuntu 24.04) and 50 (Ubuntu 26.04), but this still needs testing.
+Other GNOME versions are not supported yet. On Hyprland it has only been tested with version 0.57.2 in a window on
+another desktop, not in a session of its own. Versions before 0.57 are not supported.
 
 ## Permissions
 
@@ -94,7 +95,43 @@ asked again. Sessions that are already running keep their permissions until they
 You can also allow applications in advance by adding their names, such as `brave-browser`, to the end of the
 `claude mcp add` command. The `windows` tool shows the exact names.
 
-To remove it:
+### Update
+
+Since version 0.2.0 SkyTux can keep itself up to date. If you have an older copy, update it by hand once, as shown below.
+
+When a chat starts, SkyTux asks GitHub whether there is a newer version, and the assistant tells you the answer the first
+time it uses SkyTux. The first time it also asks whether SkyTux may install new versions by itself:
+
+- If you say yes, it does so from then on. Every change on GitHub then reaches your computer without a question, and
+  SkyTux controls your mouse and keyboard, so agree only if you trust this repository that much.
+- If you say no, the assistant asks you about each new version.
+
+A new version works once you start a new chat. To change your answer, tell the assistant, or delete
+`~/.config/skytux/updates` to be asked again. Without a connection, SkyTux says nothing. To turn the check off, add
+`SKYTUX_UPDATES=0` after the `PYTHONPATH` value in the command above.
+
+SkyTux only installs a version if your copy is on the `main` branch and you have not changed anything in it. You can
+always update by hand:
+
+```sh
+git -C ~/skytux pull --ff-only origin main
+```
+
+On GNOME, if you copied the extension, copy it again after an update, then log out and in:
+
+```sh
+cp -r ~/skytux/gnome-extension/. ~/.local/share/gnome-shell/extensions/skytux@yusuf-yonturk.github.io/
+```
+
+A link instead of the copy saves you the copying. You still have to log out and in:
+
+```sh
+rm -r ~/.local/share/gnome-shell/extensions/skytux@yusuf-yonturk.github.io
+ln -s ~/skytux/gnome-extension ~/.local/share/gnome-shell/extensions/skytux@yusuf-yonturk.github.io
+```
+
+### Remove
+
 
 ```sh
 claude mcp remove --scope user skytux
@@ -129,6 +166,7 @@ rm -r ~/.local/share/gnome-shell/extensions/skytux@yusuf-yonturk.github.io   # G
 - `screenshot` returns one window, or the whole monitor with everything you have not allowed painted black. On Hyprland
   it returns only single windows, because menus of other applications could not be painted over. If you put
   your mouse on something in it, the assistant learns where, so you can say "click this".
+- `updates` carries out your answer about new versions of SkyTux.
 - `act` runs up to 30 steps (`click`, `drag`, `scroll`, `type`, `key`, `wait`, `wait_stable`) and returns a new picture.
   Before each step it checks that the window is still in front and has not moved. In an allowed application the assistant
   can press Page Up, Page Down, Home and End without taking a picture first, and in a browser it can open a page in a new

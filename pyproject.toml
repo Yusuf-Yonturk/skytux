@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "skytux"
-version = "0.1.0"
+version = "0.2.0"
 description = "Computer use for KDE Plasma, GNOME and Hyprland on Wayland: a local MCP server that lets an AI assistant see and control the windows you allow"
 readme = "README.md"
 authors = [{ name = "Yusuf Yontürk" }]

@@ -3,6 +3,7 @@ import sys
 from . import consent, hyprland, session
 from .mcp import Server
 from .policy import Policy, read_gnome_shortcuts, read_shortcuts
+from .update import Update
 
 
 def main():
@@ -17,7 +18,7 @@ def main():
 
     shortcuts = read_shortcuts() | read_gnome_shortcuts() | hyprland.read_shortcuts()
     policy = Policy(consent.load().union(apps), shortcuts)
-    Server(Desktop, policy, sys.stdin, sys.stdout).run()
+    Server(Desktop, policy, sys.stdin, sys.stdout, Update()).run()
     return 0
 
 

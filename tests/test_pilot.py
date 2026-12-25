@@ -1232,14 +1232,34 @@ class MCPTests(unittest.TestCase):
         runtime = self.enterContext(tempfile.TemporaryDirectory())
         self.enterContext(patch.dict(os.environ, {"XDG_RUNTIME_DIR": runtime}))
 
-    def start(self, factory):
+    def start(self, factory, update=None):
         io = RpcIO()
-        server = Server(factory, rule(), io, io)
+        server = Server(factory, rule(), io, io, update)
         thread = threading.Thread(target=server.run, daemon=True)
         thread.start()
         self.addCleanup(thread.join, 1)
         self.addCleanup(io.inbox.put, None)
         return io, thread
+
+    def test_news_about_an_update_comes_once_with_the_first_result_after_it_is_there(self):
+        desktop = Desktop()
+        io, _ = self.start(lambda: desktop, SimpleNamespace(take=iter([None, "news", None]).__next__))
+        for number, expected in enumerate(([], ["news"], [])):
+            io.send("tools/call", number, {"name": "windows"})
+            first, *rest = io.outbox.get(timeout=1)["result"]["content"]
+            json.loads(first["text"])
+            self.assertEqual([item["text"] for item in rest], expected)
+
+    def test_answers_about_updates_do_not_touch_the_desktop(self):
+        chosen = []
+        io, _ = self.start(lambda: self.fail("needs no desktop"), SimpleNamespace(
+            choose=lambda choice: chosen.append(choice) or "done", take=lambda: None))
+        for number, arguments in enumerate(({"choice": "auto"}, {"choice": "always"}, {}, {"choice": "ask", "x": 1})):
+            io.send("tools/call", number, {"name": "updates", "arguments": arguments})
+        answers = [io.outbox.get(timeout=1) for _ in range(4)]
+        self.assertEqual(answers[0]["result"], {"content": [{"type": "text", "text": "done"}]})
+        self.assertEqual([answer["error"]["code"] for answer in answers[1:]], [-32602] * 3)
+        self.assertEqual(chosen, ["auto"])
 
     def test_methods_bad_lines_and_error_sanitizing(self):
         class Failure(Desktop):
@@ -1376,7 +1396,8 @@ class MCPTests(unittest.TestCase):
         banned = {"subprocess", "socket", "urllib", "http", "ctypes", "uinput"}
         calls = banned | {"exec", "eval", "system", "popen", "__import__", "ScreenShot2"}
         # Hyprland takes requests on local sockets, and grim makes its pictures. Neither reaches the network.
-        local = {"hyprland.py": {"socket", "subprocess"}, "wayland.py": {"socket"}}
+        local = {"hyprland.py": {"socket", "subprocess"}, "wayland.py": {"socket"},
+                 "update.py": {"subprocess"}}  # git asks GitHub for the latest version, the only use of the network
         source = Path(__file__).resolve().parents[1] / "skytux"
         for path in source.rglob("*.py"):
             with self.subTest(path=path.name):
@@ -1387,7 +1408,7 @@ class MCPTests(unittest.TestCase):
                             and isinstance(node.func.value, ast.Name) and node.func.value.id in needed):
                         first = ast.unparse(node.args[0])
                         self.assertIn((node.func.value.id, node.func.attr), {("socket", "socket"), ("subprocess", "run")})
-                        self.assertTrue(first == "socket.AF_UNIX" or first.startswith("['grim', "), first)
+                        self.assertTrue(first == "socket.AF_UNIX" or first.startswith(("['grim', ", "['git', ")), first)
                         self.assertNotIn("shell", {keyword.arg for keyword in node.keywords})
                     elif isinstance(node, ast.Import):
                         self.assertFalse({item.name.split(".")[0] for item in node.names} & (banned - needed))
