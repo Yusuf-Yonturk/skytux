@@ -165,6 +165,9 @@ class Desktop:
                 shift = self._gdk().KEY_Shift_L
                 self._portal.key(shift, 1, job)
                 self._portal.key(shift, 0, None)
+                # Without another mouse, a click is lost too until this one has moved.
+                self._portal.move_by((1, 0), job)
+                self._portal.move_by((-1, 0), job)
                 job.sleep(0.1)
             self._screens = screens
 
