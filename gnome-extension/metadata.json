@@ -3,5 +3,5 @@
   "name": "SkyTux",
   "description": "Lets SkyTux, a local assistant tool, see where windows are, bring one to the front and, while you share the screen with it, type text into the focused field.",
   "url": "https://github.com/Yusuf-Yonturk/skytux",
-  "shell-version": ["51"]
+  "shell-version": ["46", "50", "51"]
 }

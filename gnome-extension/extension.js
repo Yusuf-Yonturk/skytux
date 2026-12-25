@@ -96,6 +96,12 @@ function type(text, id) {
     return 'done';
 }
 
+// All window actors, with those of windows that are just closing.
+function allActors() {
+    // Before GNOME 48 this was not a method of the compositor.
+    return global.compositor.get_window_actors?.() ?? Meta.get_window_actors(global.display);
+}
+
 function look() {
     const workspace = global.workspace_manager.get_active_workspace();
     const actors = global.get_window_actors().filter(actor => actor.meta_window);
@@ -126,7 +132,7 @@ function look() {
     if (Main.magnifier.isActive())
         effects.push('zoom');
     if (actors.some(a => a.mapped && (a.scale_x !== 1 || a.scale_y !== 1 || a.translation_x || a.translation_y))
-        || global.compositor.get_window_actors().some(a => a.is_destroyed() && a.mapped))
+        || allActors().some(a => a.is_destroyed() && a.mapped))
         effects.push('squash');
 
     const focus = focused();
