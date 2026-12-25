@@ -54,6 +54,12 @@ git clone https://github.com/Yusuf-Yonturk/skytux.git ~/skytux
 claude mcp add --scope user skytux --env PYTHONPATH="$HOME/skytux" -- /usr/bin/python3 -P -B -m skytux
 ```
 
+For Codex and ChatGPT, use this instead of the last command:
+
+```sh
+codex mcp add skytux --env PYTHONPATH="$HOME/skytux" -- /usr/bin/python3 -P -B -m skytux
+```
+
 On GNOME, SkyTux also needs its Shell extension, because GNOME does not tell other programs where windows are:
 
 ```sh

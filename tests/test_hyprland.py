@@ -693,6 +693,7 @@ class WiringTests(unittest.TestCase):
         self.link.data["binds"] = [{"modmask": 4, "key": "K", "keycode": 0}]
         with (patch("skytux.hyprland.running", return_value=self.link), patch("skytux.__main__.Server") as server,
               patch("skytux.__main__.sys.stdin"), patch("skytux.__main__.sys.argv", ["skytux"]),
+              patch("skytux.__main__.session.join"),
               patch("skytux.__main__.read_shortcuts", return_value=set()),
               patch("skytux.__main__.read_gnome_shortcuts", return_value=set())):
             __main__.main()

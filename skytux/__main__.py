@@ -1,6 +1,6 @@
 import sys
 
-from . import consent, hyprland
+from . import consent, hyprland, session
 from .mcp import Server
 from .policy import Policy, read_gnome_shortcuts, read_shortcuts
 
@@ -12,6 +12,7 @@ def main():
               file=sys.stderr)
         return 2
     sys.stdin.reconfigure(encoding="utf-8", errors="replace")
+    session.join()  # before anything reads the settings or connects to the desktop
     from .desktop import Desktop
 
     shortcuts = read_shortcuts() | read_gnome_shortcuts() | hyprland.read_shortcuts()
