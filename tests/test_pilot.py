@@ -1286,9 +1286,11 @@ class MCPTests(unittest.TestCase):
         self.assertEqual(results[4]["error"]["code"], -32602)
         self.assertEqual(results[5]["error"]["code"], -32601)
         tools = {tool["name"]: tool for tool in results[6]["result"]["tools"]}
-        for name in ("windows", "screenshot"):
-            self.assertTrue(tools[name]["annotations"]["readOnlyHint"])
-        self.assertTrue(tools["act"]["annotations"]["destructiveHint"])
+        self.assertEqual(set(tools), {"windows", "open", "screenshot", "act", "updates"})
+        for name, tool in tools.items():
+            reads = name in ("windows", "screenshot")
+            self.assertEqual(tool["annotations"], {"readOnlyHint": reads, "destructiveHint": not reads,
+                                                   "idempotentHint": reads, "openWorldHint": True})
         self.assertEqual(results[7]["error"], {"code": -32603, "message": "RuntimeError"})
         self.assertEqual(results[8]["error"]["code"], -32602)
         self.assertEqual(desktop.trace, ["rest"])

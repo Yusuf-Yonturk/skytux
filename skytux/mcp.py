@@ -16,7 +16,9 @@ def _tool(name, description, properties, required=(), read_only=False):
         "description": description,
         "inputSchema": {"type": "object", "properties": properties, "required": list(required),
                         "additionalProperties": False},
-        "annotations": {"readOnlyHint": read_only, "destructiveHint": not read_only},
+        # Every tool is open world: window titles, pictures and applications can carry content from the internet.
+        "annotations": {"readOnlyHint": read_only, "destructiveHint": not read_only,
+                        "idempotentHint": read_only, "openWorldHint": True},
         "_meta": {"anthropic/alwaysLoad": True},  # otherwise Claude Code spends a turn on finding the tool
     }
 
