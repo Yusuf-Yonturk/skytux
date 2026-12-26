@@ -1,5 +1,6 @@
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
+import Graphene from 'gi://Graphene';
 import Meta from 'gi://Meta';
 import St from 'gi://St';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
@@ -51,6 +52,18 @@ function describe(actor, workspace, titled) {
     };
 }
 
+// Whether an actor is of a class that is made to hold others and paints nothing of its own.
+function isContainer(actor) {
+    let kind = actor.constructor;
+    // Classes of other extensions, written in JavaScript, on top of such a class.
+    while (/^class\b/.test(Function.prototype.toString.call(kind))) {
+        if (['vfunc_paint', 'vfunc_paint_node'].some(name => Object.hasOwn(kind.prototype, name)))
+            return false;
+        kind = Object.getPrototypeOf(kind);
+    }
+    return [Clutter.Actor, St.Widget, St.Bin, St.BoxLayout].includes(kind);
+}
+
 // Whether an actor only holds others. Anything not known to be invisible counts as drawn.
 function drawsNothing(actor) {
     if (actor.content || actor.background_color?.alpha)
@@ -62,21 +75,44 @@ function drawsNothing(actor) {
             || [St.Side.TOP, St.Side.RIGHT, St.Side.BOTTOM, St.Side.LEFT].some(side => node.get_border_width(side)))
             return false;
     }
-    return actor.get_n_children() > 0 || [Clutter.Actor, St.Widget, St.Bin, St.BoxLayout].includes(actor.constructor);
+    return actor.get_n_children() > 0 || isContainer(actor);
+}
+
+// The part of the screen, [left, top, right, bottom], that an actor and what it holds cannot leave.
+function clipped(actor, area) {
+    let box;
+    if (actor.has_clip)
+        box = actor.get_clip();
+    else if (actor.clip_to_allocation)
+        box = [0, 0, actor.width, actor.height];
+    else
+        return area;
+    const [x, y, width, height] = box;
+    const corners = [[x, y], [x + width, y], [x, y + height], [x + width, y + height]]
+        .map(([cx, cy]) => actor.apply_transform_to_point(new Graphene.Point3D({x: cx, y: cy, z: 0})));
+    const xs = corners.map(point => point.x), ys = corners.map(point => point.y);
+    return [
+        Math.max(area[0], Math.min(...xs)), Math.max(area[1], Math.min(...ys)),
+        Math.min(area[2], Math.max(...xs)), Math.min(area[3], Math.max(...ys)),
+    ];
 }
 
 // The panel, notifications and docks are drawn by the shell and are not windows.
-function* shellParts(actor) {
+function* shellParts(actor, area = [-Infinity, -Infinity, Infinity, Infinity]) {
     if (!actor.mapped || !actor.get_paint_opacity())
         return;
+    area = clipped(actor, area);
     if (drawsNothing(actor)) {
         for (const child of actor.get_children())
-            yield* shellParts(child);
+            yield* shellParts(child, area);
         return;
     }
     const {origin, size} = actor.get_transformed_extents();
-    if (size.width && size.height)
-        yield {id: shellId(actor), frame: [origin.x, origin.y, size.width, size.height]};
+    const left = Math.max(origin.x, area[0]), top = Math.max(origin.y, area[1]);
+    const width = Math.min(origin.x + size.width, area[2]) - left;
+    const height = Math.min(origin.y + size.height, area[3]) - top;
+    if (width > 0 && height > 0)
+        yield {id: shellId(actor), frame: [left, top, width, height]};
 }
 
 // The window that gets the keys, or null while a dialog of the shell inside that window gets them.
@@ -111,17 +147,17 @@ function look() {
         for (const part of shellParts(actor))
             windows.push({...part, app: 'gnome-shell', title: '', pid, shown: true, popup: false, parent: null, opacity: 1});
     };
+    // What extensions draw behind the windows, such as a blurred wallpaper, comes first.
+    const layers = Main.layoutManager.uiGroup.get_children();
+    const behind = layers.indexOf(global.window_group);
+    layers.slice(0, behind).forEach(addShellParts);
     const titled = isShared();
     for (const actor of actors) {
         windows.push(describe(actor, workspace, titled));
         // GNOME puts "is not responding" inside the window it is about.
         actor.get_children().filter(child => child instanceof St.Widget).forEach(addShellParts);
     }
-    const skip = new Set([global.window_group, global.top_window_group]);
-    for (const child of Main.layoutManager.uiGroup.get_children()) {
-        if (!skip.has(child))
-            addShellParts(child);
-    }
+    layers.slice(behind + 1).filter(layer => layer !== global.top_window_group).forEach(addShellParts);
 
     // The names are those of the KWin effects with the same result.
     const effects = [];
