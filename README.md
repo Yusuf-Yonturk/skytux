@@ -14,9 +14,8 @@ SkyTux does not collect data. It uses the network for one thing: when a session 
 version and, only if you agree, installs it. See [Update](#update). The pictures do go to the assistant, so its provider receives them.
 
 This is an early version. On KDE it has only been tested on one machine, with Plasma 6.8 and one monitor at 125% scale.
-On GNOME it has only been tested in a container, with GNOME 51, its text editor and terminal, and one monitor at 100%,
-125% and 200%. The extension also accepts GNOME 46 (Ubuntu 24.04) and 50 (Ubuntu 26.04), but this still needs testing.
-Other GNOME versions are not supported yet. On Hyprland it has only been tested with version 0.57.2 in a window on
+On GNOME it has only been tested in containers with one monitor: GNOME 51 at 100%, 125% and 200%, and GNOME 46
+(Ubuntu 24.04) and 50 (Ubuntu 26.04) at 100%. Other GNOME versions are not supported yet. On Hyprland it has only been tested with version 0.57.2 in a window on
 another desktop, not in a session of its own. Versions before 0.57 are not supported.
 
 ## Permissions
