@@ -1,7 +1,7 @@
 # SkyTux
 
 [![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-yusuf-yonturk-skytux-79469ac3/badge.svg)](https://www.tensorblock.co/mcp/servers/github-yusuf-yonturk-skytux-79469ac3)
-[![As seen on Open Source Alternatives](https://www.opensourcealternatives.to/badge-osa.svg)](https://www.opensourcealternatives.to)
+[![As seen on Open Source Alternatives](https://www.opensourcealternatives.to/badge-osa.svg)](https://www.opensourcealternatives.to/item/skytux)
 
 An open-source alternative to OpenAI Skydive for Claude Code on Linux. SkyTux lets Claude see and use the windows on
 your KDE Plasma 6, GNOME or Hyprland desktop. It is a local [MCP](https://modelcontextprotocol.io) server: Claude asks for
