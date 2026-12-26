@@ -1,5 +1,6 @@
 import json
 
+from .glow import Light
 from .model import Job, Rect, Scene, Stop, Window
 
 _SHELL = "org.gnome.Shell"
@@ -13,10 +14,10 @@ class Gnome:
     wheel = 1  # axis steps in one notch of the mouse wheel
     relative = True  # GNOME divides absolute positions by the monitor's scale, and the portal refuses to correct that
     warps = False
-    glow = None
 
     def __init__(self, bus):
         self.bus = bus
+        self.glow = Light(bus)
 
     def _shell(self, job, method, *args):
         # The object sits on the shell's own connection, so no other program can answer in its place.

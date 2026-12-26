@@ -1,5 +1,7 @@
+import Cairo from 'cairo';
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
+import GObject from 'gi://GObject';
 import Graphene from 'gi://Graphene';
 import Meta from 'gi://Meta';
 import St from 'gi://St';
@@ -17,6 +19,79 @@ const POPUPS = new Set([
     Meta.WindowType.DROPDOWN_MENU, Meta.WindowType.POPUP_MENU, Meta.WindowType.TOOLTIP,
     Meta.WindowType.COMBO, Meta.WindowType.DND, Meta.WindowType.NOTIFICATION,
 ]);
+
+// The orange light around the mouse is on while a program owns this name, so it also goes out when that program dies.
+const LIGHT = 'org.skytux.Glow';
+const LIGHT_SIZE = 104;
+
+const Disc = GObject.registerClass(class SkyTuxDisc extends St.DrawingArea {
+    vfunc_repaint() {
+        const [width] = this.get_surface_size();
+        const middle = width / 2;
+        const cr = this.get_context();
+        const shade = new Cairo.RadialGradient(middle, middle, 0, middle, middle, middle);
+        for (const [at, alpha] of [[0, 0.72], [0.3, 0.56], [0.6, 0.22], [1, 0]])
+            shade.addColorStopRGBA(at, 1, 0.48, 0, alpha);
+        cr.setSource(shade);
+        cr.paint();
+        cr.$dispose();
+    }
+});
+
+const Light = GObject.registerClass(class SkyTuxLight extends Clutter.Actor {
+    _init() {
+        super._init({visible: false, opacity: 0});
+        this._disc = new Disc();
+        this.add_child(this._disc);
+        // Before GNOME 48 the backend did not have it.
+        this._tracker = global.backend.get_cursor_tracker?.() ?? Meta.CursorTracker.get_for_display(global.display);
+        this._moved = 0;
+    }
+
+    // The pictures the assistant gets, and screenshots, are not painted into the buffer of a monitor.
+    vfunc_paint(context) {
+        const buffer = context.get_framebuffer();
+        if (this.peek_stage_views().some(view => view.get_framebuffer() === buffer))
+            super.vfunc_paint(context);
+    }
+
+    _follow() {
+        const [x, y] = global.get_pointer();
+        // The middle of the arrow, not its tip.
+        this.set_position(x + 5 * this._scale - this.width / 2, y + 8 * this._scale - this.height / 2);
+    }
+
+    turn(on) {
+        if (on) {
+            this._scale = St.ThemeContext.get_for_stage(global.stage).scale_factor;
+            this.set_size(LIGHT_SIZE * this._scale, LIGHT_SIZE * this._scale);
+            this._disc.set_size(this.width, this.height);
+            this._follow();
+            this._moved ||= this._tracker.connect('position-invalidated', () => this._follow());
+            this.get_parent().set_child_above_sibling(this, null);
+            this.show();
+        }
+        this.ease({
+            opacity: on ? 255 : 0, duration: 220, mode: Clutter.AnimationMode.EASE_IN_OUT_QUAD,
+            onComplete: () => on || this._rest(),
+        });
+    }
+
+    _rest() {
+        this.hide();
+        if (this._moved)
+            this._tracker.disconnect(this._moved);
+        this._moved = 0;
+    }
+
+    destroy() {
+        this.remove_all_transitions();
+        this._rest();
+        super.destroy();
+    }
+});
+
+let light = null;
 
 // While the user shares the screen the panel shows it. Nobody gets titles or may type at any other time.
 function isShared() {
@@ -148,7 +223,7 @@ function look() {
             windows.push({...part, app: 'gnome-shell', title: '', pid, shown: true, popup: false, parent: null, opacity: 1});
     };
     // What extensions draw behind the windows, such as a blurred wallpaper, comes first.
-    const layers = Main.layoutManager.uiGroup.get_children();
+    const layers = Main.layoutManager.uiGroup.get_children().filter(layer => layer !== light);
     const behind = layers.indexOf(global.window_group);
     layers.slice(0, behind).forEach(addShellParts);
     const titled = isShared();
@@ -194,9 +269,16 @@ export default class SkyTuxExtension extends Extension {
             },
         });
         this._object.export(Gio.DBus.session, PATH);
+        light = new Light();
+        Main.layoutManager.uiGroup.add_child(light);
+        this._watch = Gio.bus_watch_name(Gio.BusType.SESSION, LIGHT, Gio.BusNameWatcherFlags.NONE,
+            () => light?.turn(true), () => light?.turn(false));
     }
 
     disable() {
+        Gio.bus_unwatch_name(this._watch);
+        light.destroy();
+        light = null;
         this._object.unexport();
         this._object = null;
     }

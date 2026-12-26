@@ -43,8 +43,8 @@ screen sharing in the panel.
 After five minutes without a request, SkyTux stops sharing the screen, mouse and keyboard, and shares them again with the
 next one. It keeps sharing them if the desktop would have to ask you again.
 
-On KDE Plasma and Hyprland, an orange light surrounds the mouse while the assistant works. On KDE Plasma, screen
-recordings and screenshots do not show it.
+An orange light surrounds the mouse while the assistant works. On KDE Plasma, screen recordings and screenshots do not
+show it. On GNOME, screenshots do not show it.
 
 ## Install
 

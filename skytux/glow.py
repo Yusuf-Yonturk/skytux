@@ -1,4 +1,4 @@
-"""An orange light around the mouse while the assistant works, drawn by KWin and left out of screen captures."""
+"""An orange light around the mouse while the assistant works, drawn by the desktop and left out of its pictures."""
 
 import hashlib
 import os
@@ -129,8 +129,11 @@ def _file():
     return str(path)
 
 
-class Glow:
-    """Only decoration: whatever goes wrong here must not stop the work."""
+class Light:
+    """Tells the desktop when to show the light. In GNOME the extension draws it.
+
+    Only decoration: whatever goes wrong here must not stop the work.
+    """
 
     def __init__(self, bus):
         self._bus = bus
@@ -138,22 +141,17 @@ class Glow:
         self._timer = None
 
     def on(self, job):
-        kwin, scripting = "org.kde.KWin", "org.kde.kwin.Scripting"
-        call, short = self._bus.call, Job(min(0.5, job.left), job.cancelled)
+        short = Job(min(0.5, job.left), job.cancelled)
         with self._lock:
             self._cancel()
             try:
-                call(_DBUS, "/org/freedesktop/DBus", _DBUS, "RequestName", "(su)", (_NAME, 0), short)
-                path = _file()
-                try:
-                    script, = call(kwin, "/Scripting", scripting, "loadDeclarativeScript", "(ss)", (path, _SCRIPT), short)
-                    if script >= 0:  # otherwise it is still on
-                        call(kwin, f"/Scripting/Script{script}", "org.kde.kwin.Script", "run", "()", (), short)
-                except (self._bus.glib.Error, Stop):
-                    # Loaded but not running, it could never unload itself.
-                    call(kwin, "/Scripting", scripting, "unloadScript", "(s)", (_SCRIPT,), Job(0.1))
+                self._bus.call(_DBUS, "/org/freedesktop/DBus", _DBUS, "RequestName", "(su)", (_NAME, 0), short)
+                self._draw(short)
             except (self._bus.glib.Error, OSError, KeyError, Stop):
                 pass
+
+    def _draw(self, job):
+        pass
 
     def off(self, now=False):
         with self._lock:
@@ -181,3 +179,18 @@ class Glow:
             self._bus.call(_DBUS, "/org/freedesktop/DBus", _DBUS, "ReleaseName", "(s)", (_NAME,), Job(0.5))
         except (self._bus.glib.Error, Stop):
             pass
+
+
+class Glow(Light):
+    """Has KWin draw the light."""
+
+    def _draw(self, job):
+        kwin, scripting = "org.kde.KWin", "org.kde.kwin.Scripting"
+        call, path = self._bus.call, _file()
+        try:
+            script, = call(kwin, "/Scripting", scripting, "loadDeclarativeScript", "(ss)", (path, _SCRIPT), job)
+            if script >= 0:  # otherwise it is still on
+                call(kwin, f"/Scripting/Script{script}", "org.kde.kwin.Script", "run", "()", (), job)
+        except (self._bus.glib.Error, Stop):
+            # Loaded but not running, it could never unload itself.
+            call(kwin, "/Scripting", scripting, "unloadScript", "(s)", (_SCRIPT,), Job(0.1))

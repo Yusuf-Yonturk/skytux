@@ -274,6 +274,15 @@ class GnomeTests(unittest.TestCase):
         self.assertEqual(self.calls[-1][3:], ("Activate", "(s)", ("5",)))
         self.assertFalse(self.gnome.locked(Job()))
 
+    def test_the_extension_shows_the_light_while_the_name_is_taken(self):
+        self.replies |= {"RequestName": 1, "ReleaseName": 1}
+        self.gnome.glow.on(Job())
+        self.gnome.glow.off(now=True)
+        self.assertEqual([call[3:] for call in self.calls],
+                         [("RequestName", "(su)", ("org.skytux.Glow", 0)), ("ReleaseName", "(s)", ("org.skytux.Glow",))])
+        self.replies["RequestName"] = OSError()
+        self.gnome.glow.on(Job())  # the work goes on without the light
+
     def test_text_goes_to_the_field_or_falls_back_to_keys(self):
         keys, seen, moves = [], [], []
         portal = SimpleNamespace(usable=True, connect=lambda job: None, key=lambda code, state, job: keys.append(state),
