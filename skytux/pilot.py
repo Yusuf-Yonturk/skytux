@@ -66,6 +66,12 @@ def _name_parts(name):
     return {name, name.rsplit(".", 1)[-1]} - {""}
 
 
+def _harmless(note, steps):
+    """The note for the user's screen, unless it gives away what is typed. That may be private."""
+    typed = [step["text"].strip().casefold() for step in steps if step["do"] == "type"]
+    return "" if any(len(text) > 2 and text in note.casefold() for text in typed) else note
+
+
 class Pilot:
     def __init__(self, desktop, policy, consent=consent):
         self.desktop = desktop
@@ -91,7 +97,8 @@ class Pilot:
         if not policy.allows(window):
             if time.monotonic() < policy.refused.get(app, 0):
                 raise Stop("The user has just refused this application.")
-            answer = self._consent.ask(job, window, kind, steps, lambda: self.desktop.raise_own(job))
+            with self.desktop.telling(job, "ask", app, brief=True):
+                answer = self._consent.ask(job, window, kind, steps, lambda: self.desktop.raise_own(job))
             self._note_pointer()  # it only rests where the answer was
             if answer not in ("now", "app", "all"):
                 policy.refused[app] = time.monotonic() + 60
@@ -175,6 +182,10 @@ class Pilot:
         return [_text(json.dumps(windows, ensure_ascii=True))]
 
     def open(self, job, app):
+        with self.desktop.telling(job, "open", app):
+            return self._open(job, app)
+
+    def _open(self, job, app):
         self._unlocked(job)
         scene = self._look(job)
         before, active = {window.id for window in scene.windows}, scene.active
@@ -305,7 +316,8 @@ class Pilot:
         with nullcontext() if found is None else self._permission(job, found):
             over = None if asked else self._pointed(scene)
             pointed = (over, scene.pointer) if over is not None and self._visible(over, found, scene) else None
-            return self._screenshot(job, found and found.id, pointed)
+            with self.desktop.telling(job, "look", found.app if found else ""):
+                return self._screenshot(job, found and found.id, pointed)
 
     def _find(self, scene, name):
         """The window with this id, or else the frontmost one of the application with this name."""
@@ -449,13 +461,13 @@ class Pilot:
                     return True
                 job.sleep(0.05)
 
-    def act_unseen(self, job, window, steps):
+    def act_unseen(self, job, window, steps, note=""):
         """Do steps that need no picture, which saves the assistant a turn."""
         self.policy.check_steps(steps)
         self._unlocked(job)
         found = self._find(self._look(job), window)
         self.policy.check_unseen(found.app, steps)
-        with self._permission(job, found, steps), self.desktop.glowing(job):
+        with self._permission(job, found, steps), self.desktop.glowing(job, found.app, _harmless(note, steps)):
             scene = self._connect(job)
             if scene.active != found.id:
                 self._show(job, found.id)
@@ -466,7 +478,7 @@ class Pilot:
                 raise Stop("A menu is open in this window. Take a screenshot first.")
             return self._act(job, target, steps, [(None, None)] * len(steps), unseen=True)
 
-    def act(self, job, image, steps):
+    def act(self, job, image, steps, note=""):
         shot = self.shots.get(image)
         if shot is None or shot.target is None:
             raise Stop("Use a recent single-window screenshot for actions.")
@@ -479,7 +491,8 @@ class Pilot:
             except Stop as error:
                 raise Stop(f"Invalid step {i}. {error}") from None
             points.append((point, end))
-        with self._permission(job, shot.target, steps), self.desktop.glowing(job):
+        with self._permission(job, shot.target, steps), self.desktop.glowing(
+                job, shot.target.app, _harmless(note, steps)):
             return self._act(job, shot.target, steps, points)
 
     def _act(self, job, target, steps, points, unseen=False):
@@ -542,6 +555,7 @@ class Pilot:
                     if more:
                         raise
                     break  # nothing is left to send, so what took its place is the result
+                self.desktop.tell(command, point=point)
                 if command in _INPUT:
                     baseline = None
                     for upcoming in steps[i:]:

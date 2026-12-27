@@ -31,8 +31,8 @@ function reserved(w) {
     else if (end > freeEnd) { frame[i] = Math.max(frame[i], freeEnd); frame[i + 2] = end - frame[i]; }
     return frame;
 }
-// The light around the mouse lets clicks through and is in no picture.
-const light = w => w.pid === -1 && w.excludeFromCapture === true && w.caption === "skytux-glow";
+// What SkyTux shows the user lets clicks through and is in no picture.
+const light = w => w.pid === -1 && w.excludeFromCapture === true && ["skytux-glow", "skytux-pill", "skytux-ring"].includes(w.caption);
 const windows = workspace.stackingOrder.filter(w => !light(w)).map(w => {
     const resourceClass = w.resourceClass;
     const app = resourceClass instanceof ArrayBuffer

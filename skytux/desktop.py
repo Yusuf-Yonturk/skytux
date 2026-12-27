@@ -190,8 +190,28 @@ class Desktop:
         self._check(job)
         return image
 
+    def tell(self, doing, app=None, mouse=True, **more):
+        """Show the user what the assistant is doing, on a desktop that has a place for that."""
+        tell = getattr(self._shell.glow, "tell", None)
+        if tell is not None:
+            tell(doing, app, mouse, **more)
+
     @contextmanager
-    def glowing(self, job):
+    def telling(self, job, doing, app, brief=False):
+        """Like tell, for work that leaves the mouse alone. What is brief is gone from the screen when it is over."""
+        glow = self._shell.glow
+        if self._lit or not hasattr(glow, "tell"):
+            yield
+            return
+        self.tell(doing, app, mouse=False)
+        glow.on(job)
+        try:
+            yield
+        finally:
+            glow.off(now=brief)
+
+    @contextmanager
+    def glowing(self, job, app=None, note=""):
         """Light up the mouse, where the desktop can do that, so that the user sees who is moving it."""
         glow = self._shell.glow
         if glow is None or self._lit:
@@ -199,6 +219,7 @@ class Desktop:
             return
         taken = False
         self._lit = True
+        self.tell("look", app, note=note)
         glow.on(job)
         try:
             yield

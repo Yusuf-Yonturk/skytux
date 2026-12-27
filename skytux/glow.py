@@ -1,4 +1,7 @@
-"""An orange light around the mouse while the assistant works, drawn by the desktop and left out of its pictures."""
+"""What the user sees of the assistant at work: an orange light around the mouse and, on KDE Plasma, a pill at the top
+of the screen that says what it is doing, and a wave at the place it is about to press. The desktop draws them and
+leaves them out of the assistant's pictures.
+"""
 
 import hashlib
 import os
@@ -6,13 +9,33 @@ import tempfile
 import threading
 from pathlib import Path
 
-from .model import Job, Stop
+from . import apps
+from .model import Job, Stop, plain
 
 # The light is on while some process owns this name, so it also goes out when that process dies.
 _NAME = "org.skytux.Glow"
 _SCRIPT = "skytux-glow"
 _DBUS = "org.freedesktop.DBus"
 _LINGER = 2.5  # seconds it stays on after an action, because the next one often follows
+
+_PATH = "/org/skytux/Glow"
+_STATE_XML = f"""<node><interface name="{_NAME}"><method name="State">
+<arg name="app" type="s" direction="out"/><arg name="doing" type="s" direction="out"/>
+<arg name="mouse" type="b" direction="out"/>
+<arg name="ring" type="i" direction="out"/><arg name="x" type="i" direction="out"/><arg name="y" type="i" direction="out"/>
+</method></interface></node>"""
+
+# Never the text it types: that may be private, and others may see the screen.
+_ENGLISH = {
+    "screen": "Screen", "look": "Looking", "ask": "Waiting for your permission", "open": "Opening", "click": "Clicking",
+    "drag": "Dragging", "scroll": "Scrolling", "type": "Typing", "key": "Pressing keys", "wait": "Waiting",
+    "wait_stable": "Waiting",
+}
+_TURKISH = {
+    "screen": "Ekran", "look": "Bakıyor", "ask": "Senden izin bekliyor", "open": "Açıyor", "click": "Tıklıyor",
+    "drag": "Sürüklüyor", "scroll": "Kaydırıyor", "type": "Yazıyor", "key": "Tuşlara basıyor", "wait": "Bekliyor",
+    "wait_stable": "Bekliyor",
+}
 
 _QML = """import QtQuick
 import QtQuick.Shapes
@@ -22,7 +45,9 @@ import org.kde.kwin as KWin
 QuickWindow.Window {
     id: glow
 
+    property bool ready: false
     property bool lit: false
+    property bool owned: true
     property bool ending: false
 
     width: 104
@@ -39,7 +64,7 @@ QuickWindow.Window {
     Shape {
         id: light
         anchors.fill: parent
-        opacity: glow.lit ? 1 : 0
+        opacity: glow.ready && glow.lit ? 1 : 0
         Behavior on opacity {
             NumberAnimation { duration: 220; easing.type: Easing.InOutQuad }
         }
@@ -60,33 +85,53 @@ QuickWindow.Window {
     property QtObject added: Connections {
         target: KWin.Workspace
         function onWindowAdded(window) {
-            if (window.pid === -1 && window.caption === glow.title) {
-                window.excludeFromCapture = true;
-                glow.lit = true;
+            if (window.pid !== -1) return;
+            for (const own of [glow, pill, ring]) {
+                if (window.caption === own.title) {
+                    window.excludeFromCapture = true;
+                    own.ready = true;
+                }
             }
         }
     }
 
     property QtObject owner: KWin.DBusCall {
-        service: "org.freedesktop.DBus"
-        path: "/org/freedesktop/DBus"
-        dbusInterface: "org.freedesktop.DBus"
-        method: "NameHasOwner"
-        arguments: ["org.skytux.Glow"]
-        onFinished: answer => glow.update(answer[0])
-        onFailed: glow.update(false)
+        service: "org.skytux.Glow"
+        path: "/org/skytux/Glow"
+        dbusInterface: "org.skytux.Glow"
+        method: "State"
+        onFinished: answer => {
+            pill.app = answer[0];
+            pill.doing = answer[1];
+            glow.lit = answer[2];
+            if (answer[3] !== ring.count) {
+                ring.count = answer[3];
+                ring.spot = Qt.point(answer[4], answer[5]);
+                if (ring.count > 0) {
+                    first.spread.restart();
+                    second.spread.restart();
+                }
+            }
+            glow.update(true);
+        }
+        onFailed: {
+            glow.lit = false;
+            glow.update(false);
+        }
     }
-    function update(owned) {
-        lit = owned;
+    function update(answered) {
+        owned = answered;
         if (ending && !owned) {
             watch.stop();
             visible = false;
+            pill.visible = false;
+            ring.visible = false;
             unload.call();
         }
         ending = false;
     }
     property QtObject watch: Timer {
-        interval: 200
+        interval: 100
         repeat: true
         running: true
         onTriggered: glow.owner.call()
@@ -101,7 +146,7 @@ QuickWindow.Window {
     }
     property QtObject end: Timer {
         interval: 400
-        running: !glow.lit
+        running: !glow.owned
         onTriggered: {
             // The next action may have begun since the last look.
             glow.ending = true;
@@ -110,7 +155,163 @@ QuickWindow.Window {
     }
 
     // An older KWin cannot leave the light out of the pictures the assistant gets, so there it stays off.
-    Component.onCompleted: visible = KWin.Workspace.stackingOrder.some(w => w.excludeFromCapture !== undefined)
+    Component.onCompleted: {
+        visible = KWin.Workspace.stackingOrder.some(w => w.excludeFromCapture !== undefined);
+        pill.visible = visible;
+        ring.visible = visible;
+        owner.call();
+    }
+
+    // Spreads from the place while the mouse is still on its way there.
+    property QtObject ringWindow: QuickWindow.Window {
+        id: ring
+
+        property bool ready: false
+        property int count: 0  // the presses so far
+        property point spot
+
+        width: 72
+        height: 72
+        x: Math.round(spot.x - width / 2)
+        y: Math.round(spot.y - height / 2)
+        title: "skytux-ring"
+        color: "transparent"
+        flags: glow.flags
+        visible: false
+
+        component Wave: Shape {
+            id: wave
+            property int delay: 0
+            property alias spread: spreading
+            anchors.fill: parent
+            opacity: 0
+            ShapePath {
+                strokeWidth: -1
+                fillGradient: RadialGradient {
+                    centerX: 36; centerY: 36; centerRadius: 36; focalX: 36; focalY: 36
+                    GradientStop { position: 0; color: "#30ff7a00" }
+                    GradientStop { position: 0.55; color: "#70ff7a00" }
+                    GradientStop { position: 0.8; color: "#c0ff8c1a" }
+                    GradientStop { position: 1; color: "#00ff7a00" }
+                }
+                PathAngleArc { centerX: 36; centerY: 36; radiusX: 36; radiusY: 36; startAngle: 0; sweepAngle: 360 }
+            }
+            SequentialAnimation {
+                id: spreading
+                PropertyAction { target: wave; property: "opacity"; value: 0 }
+                PauseAnimation { duration: wave.delay }
+                ParallelAnimation {
+                    NumberAnimation { target: wave; property: "scale"; from: 0.12; to: 1; duration: 620; easing.type: Easing.OutCubic }
+                    NumberAnimation { target: wave; property: "opacity"; from: ring.ready ? 1 : 0; to: 0; duration: 620; easing.type: Easing.InQuad }
+                }
+            }
+        }
+        Wave { id: first }
+        Wave { id: second; delay: 220 }
+    }
+
+    property QtObject pillWindow: QuickWindow.Window {
+        id: pill
+
+        property bool ready: false
+        property string app
+        property string doing
+        readonly property bool shown: ready && glow.owned && doing !== ""
+        readonly property rect area: KWin.Workspace.clientArea(KWin.Workspace.MaximizeArea,
+            KWin.Workspace.screenAt(KWin.Workspace.cursorPos) ?? KWin.Workspace.activeScreen,
+            KWin.Workspace.currentDesktop)
+
+        width: 640
+        height: 64
+        x: Math.round(area.x + (area.width - width) / 2)
+        y: Math.round(area.y)
+        title: "skytux-pill"
+        color: "transparent"
+        flags: glow.flags
+        visible: false
+
+        Rectangle {
+            id: body
+            anchors.horizontalCenter: parent.horizontalCenter
+            y: pill.shown ? 12 : 2
+            width: Math.min(row.implicitWidth + 26, pill.width - 8)
+            height: 40
+            radius: 20
+            color: "#f0181a20"
+            border { width: 1; color: "#80ff7a00" }
+            opacity: pill.shown ? 1 : 0
+            clip: true
+            Behavior on y { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
+            Behavior on opacity { NumberAnimation { duration: 220; easing.type: Easing.InOutQuad } }
+            Behavior on width { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
+
+            Row {
+                id: row
+                x: 8
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 8
+
+                // A penguin that blinks, in front of the light that also surrounds the mouse.
+                Item {
+                    width: 28
+                    height: 28
+                    anchors.verticalCenter: parent.verticalCenter
+                    Rectangle {
+                        anchors.fill: parent
+                        radius: 14
+                        color: "#ff7a00"
+                        SequentialAnimation on opacity {
+                            running: pill.shown
+                            loops: Animation.Infinite
+                            NumberAnimation { to: 0.45; duration: 800; easing.type: Easing.InOutSine }
+                            NumberAnimation { to: 1; duration: 800; easing.type: Easing.InOutSine }
+                        }
+                    }
+                    Rectangle { x: 4; y: 3; width: 20; height: 22; radius: 10; color: "#14161b" }
+                    Rectangle { x: 6; y: 8; width: 9; height: 11; radius: 4.5; color: "white" }
+                    Rectangle { x: 13; y: 8; width: 9; height: 11; radius: 4.5; color: "white" }
+                    Rectangle { x: 8; y: 13; width: 12; height: 10; radius: 5; color: "white" }
+                    Repeater {
+                        model: [10, 15]
+                        Rectangle {
+                            required property int modelData
+                            x: modelData; y: 11; width: 3; height: 4; radius: 1.5; color: "#14161b"
+                            transform: Scale { origin.y: 2; yScale: blink.closed ? 0.2 : 1 }
+                        }
+                    }
+                    Rectangle { x: 11; y: 16; width: 6; height: 4; radius: 2; color: "#ff9d2e" }
+                    Timer {
+                        id: blink
+                        property bool closed: false
+                        interval: closed ? 130 : 2600
+                        repeat: true
+                        running: pill.shown
+                        onTriggered: closed = !closed
+                    }
+                }
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: Math.min(implicitWidth, 200)
+                    text: pill.app
+                    textFormat: Text.PlainText
+                    elide: Text.ElideRight
+                    maximumLineCount: 1
+                    color: "white"
+                    font { pixelSize: 14; weight: Font.DemiBold }
+                }
+                Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: Math.min(implicitWidth, 370)
+                    text: pill.doing
+                    textFormat: Text.PlainText
+                    elide: Text.ElideRight
+                    maximumLineCount: 1
+                    color: "#ffb066"
+                    font.pixelSize: 14
+                }
+            }
+        }
+    }
 }
 """
 
@@ -182,9 +383,58 @@ class Light:
 
 
 class Glow(Light):
-    """Has KWin draw the light."""
+    """Has KWin draw the light and the pill."""
+
+    def __init__(self, bus):
+        super().__init__(bus)
+        self._state = "", "", False
+        self._note = ""
+        self._ring = 0, 0, 0
+        self._served = False
+        language = next((os.environ[k] for k in ("LC_ALL", "LC_MESSAGES", "LANG") if os.environ.get(k)), "")
+        self._words = _TURKISH if language.startswith("tr") else _ENGLISH
+
+    def tell(self, doing, app=None, mouse=True, note="", point=None):
+        """Say what the assistant does now, in which application, and whether it moves the mouse for that.
+
+        Without an application it is still the last one, and so is the note that says it better than the kind of step.
+        An empty one means the whole screen. The point is where the mouse is about to press.
+        """
+        if app is not None:
+            self._note = plain(note, 60).strip()
+        if point is not None:
+            self._ring = self._ring[0] + 1, *map(round, point)
+        if app is None:
+            app = self._state[0]
+        else:
+            app = apps.label(app) or self._words["screen"]
+        self._state = app, self._note or self._words[doing], mouse
+
+    def off(self, now=False):
+        # After an action comes the picture of its result, and the assistant looks at that.
+        self._state = self._state[0], self._words["look"], self._state[2]
+        super().off(now)
+
+    def _serve(self):
+        """Answer KWin's questions on a thread of their own, because the others are busy with the work."""
+        glib, connection = self._bus.glib, self._bus.connection
+        interface = self._bus.gio.DBusNodeInfo.new_for_xml(_STATE_XML).interfaces[0]
+        context = glib.MainContext.new()
+
+        def answer(_connection, _sender, _path, _interface, _method, _params, invocation, *_user_data):
+            invocation.return_value(glib.Variant("(ssbiii)", self._state + self._ring))
+
+        context.push_thread_default()
+        try:
+            connection.register_object(_PATH, interface, answer, None, None)
+        finally:
+            context.pop_thread_default()
+        threading.Thread(target=glib.MainLoop.new(context, False).run, daemon=True).start()
+        self._served = True
 
     def _draw(self, job):
+        if not self._served:
+            self._serve()
         kwin, scripting = "org.kde.KWin", "org.kde.kwin.Scripting"
         call, path = self._bus.call, _file()
         try:

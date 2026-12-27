@@ -17,11 +17,12 @@ from unittest.mock import patch
 from skytux import apps
 from skytux.camera import Camera
 from skytux.desktop import Desktop
-from skytux.glow import Glow
+from skytux.glow import _ENGLISH, _TURKISH, Glow
 from skytux.gnome import Gnome
 from skytux.keys import parse
 from skytux.kwin import _SCENE, KWin
 from skytux.model import Job, Rect, Scene, Stop, Taken, Window
+from skytux.policy import _FIELDS
 from skytux.portal import Portal
 
 
@@ -227,11 +228,12 @@ class KWinTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"), "needs a JavaScript interpreter")
     def test_only_the_light_itself_is_left_out_of_the_windows(self):
         light = {"pid": -1, "excludeFromCapture": True, "caption": "skytux-glow"}
-        others = [light | change for change in ({"pid": 0}, {"pid": 9}, {"excludeFromCapture": False}, {"caption": "x"})]
+        others = [light | change for change in ({"caption": "skytux-pill"}, {"caption": "skytux-ring"}, {"pid": 0}, {"pid": 9},
+                                                {"excludeFromCapture": False}, {"caption": "x"})]
         rule = next(line for line in _SCENE.splitlines() if line.startswith("const light"))
         code = f"{rule} console.log(JSON.stringify({json.dumps([light, *others])}.map(light)))"
         answer = subprocess.run(["node", "-e", code], capture_output=True, text=True, check=True).stdout
-        self.assertEqual(json.loads(answer), [True, False, False, False, False])
+        self.assertEqual(json.loads(answer), [True, True, True, False, False, False, False])
         self.assertIn(".filter(w => !light(w))", _SCENE)
 
     def test_timeout_still_unloads_and_removes_script(self):
@@ -556,7 +558,8 @@ class GlowTests(unittest.TestCase):
 
         self.folder = tempfile.TemporaryDirectory()
         self.addCleanup(self.folder.cleanup)
-        for change in (patch.dict(os.environ, XDG_RUNTIME_DIR=self.folder.name), patch("skytux.glow._LINGER", 0.05)):
+        for change in (patch.dict(os.environ, XDG_RUNTIME_DIR=self.folder.name), patch("skytux.glow._LINGER", 0.05),
+                       patch.object(Glow, "_serve"), patch("skytux.glow.apps.label", str.upper)):
             change.start()
             self.addCleanup(change.stop)
         self.glow = Glow(SimpleNamespace(glib=SimpleNamespace(Error=OSError), call=call))
@@ -603,6 +606,39 @@ class GlowTests(unittest.TestCase):
         with patch.dict(os.environ):
             del os.environ["XDG_RUNTIME_DIR"]
             self.glow.on(Job())
+
+
+    def test_the_pill_tells_the_application_and_the_kind_of_step(self):
+        with patch.dict(os.environ, LC_ALL="tr_TR.UTF-8"):
+            glow = Glow(self.glow._bus)
+        glow.tell("look", "brave")
+        self.assertEqual(glow._state, ("BRAVE", "Bakıyor", True))
+        glow.tell("type")
+        self.assertEqual(glow._state, ("BRAVE", "Yazıyor", True))
+        glow.off(now=True)
+        self.assertEqual(glow._state[1], "Bakıyor")
+        glow.tell("look", "", mouse=False)
+        self.assertEqual(glow._state, ("Ekran", "Bakıyor", False))
+
+    def test_a_note_says_it_better_than_the_kind_of_step(self):
+        self.glow.tell("look", "brave", note="filling in\nthe search box" + "x" * 60)
+        self.glow.tell("type")
+        self.assertTrue(self.glow._state[1].startswith("filling in the search box"))
+        self.assertEqual(len(self.glow._state[1]), 63)
+        self.glow.off(now=True)
+        self.assertIn(self.glow._state[1], (_ENGLISH["look"], _TURKISH["look"]))
+        self.glow.tell("look", "kwrite")
+        self.assertNotIn("search", self.glow._state[1])
+
+    def test_every_press_gets_its_own_ring(self):
+        for _ in range(2):
+            self.glow.tell("click", point=(10.4, 20.6))
+        self.glow.tell("type")
+        self.assertEqual(self.glow._ring, (2, 10, 21))
+
+    def test_every_step_has_words_in_both_languages(self):
+        self.assertEqual(_ENGLISH.keys(), _TURKISH.keys())
+        self.assertLessEqual(set(_FIELDS), _ENGLISH.keys())
 
 
 class FakeDesktopBackend:
@@ -688,6 +724,18 @@ class DesktopTests(unittest.TestCase):
         self.backend.close = lambda: None
         self.desktop.close()
         self.assertEqual(seen[-2:], [True, True])
+
+    def test_work_without_the_mouse_is_told_too_but_not_on_every_desktop(self):
+        seen = []
+        glow = SimpleNamespace(on=lambda job: seen.append("on"), off=lambda now=False: seen.append(now))
+        self.backend.glow = glow
+        with self.desktop.telling(Job(), "look", "brave"):
+            self.desktop.tell("click")
+        self.assertEqual(seen, [])
+        glow.tell = lambda *what: seen.append(what)
+        with self.assertRaises(Stop), self.desktop.telling(Job(), "ask", "brave", brief=True):
+            raise Stop("x")
+        self.assertEqual(seen, [("ask", "brave", False), "on", True])
 
     def test_a_paused_desktop_takes_the_monitor_layout_again(self):
         self.backend.pause = lambda: True
