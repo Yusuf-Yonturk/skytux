@@ -69,7 +69,7 @@ _TOOLS = [
           "back to this chat. Call it when they ask you to listen or to take requests from the screen. The result is what "
           "they typed there themselves: carry it out like a message in this chat, then call listen again with your answer "
           "in say, in one or two sentences. If nothing has come yet, call it again without a word. Stop when the user "
-          "closes the box or tells you to. Only on KDE Plasma.",
+          "closes the box or tells you to. Only on KDE Plasma and GNOME.",
           {"say": {"type": "string", "description": "Your answer to the last request, shown above the box"}}),
     _tool("updates", "Carry out the user's answer about updates of SkyTux. auto: install new versions without asking "
           "from now on. ask: do not, but ask the user about each one. install: install the new version now, just this "

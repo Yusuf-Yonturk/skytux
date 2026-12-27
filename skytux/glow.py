@@ -1,5 +1,5 @@
-"""What the user sees of the assistant at work: an orange light around the mouse and, on KDE Plasma, a pill at the top
-of the screen that says what it is doing, and a wave at the place it is about to press. The desktop draws them and
+"""What the user sees of the assistant at work: an orange light around the mouse and, on KDE Plasma and GNOME, a pill at the
+top of the screen that says what it is doing, and a wave at the place it is about to press. The desktop draws them and
 leaves them out of the assistant's pictures.
 """
 
@@ -331,7 +331,7 @@ def _file():
 
 
 class Light:
-    """Tells the desktop when to show the light. In GNOME the extension draws it.
+    """Tells the desktop when to show the light.
 
     Only decoration: whatever goes wrong here must not stop the work.
     """
@@ -346,10 +346,14 @@ class Light:
         with self._lock:
             self._cancel()
             try:
+                self._prepare()  # the desktop asks as soon as there is an owner
                 self._bus.call(_DBUS, "/org/freedesktop/DBus", _DBUS, "RequestName", "(su)", (_NAME, 0), short)
                 self._draw(short)
             except (self._bus.glib.Error, OSError, KeyError, Stop):
                 pass
+
+    def _prepare(self):
+        pass
 
     def _draw(self, job):
         pass
@@ -382,8 +386,8 @@ class Light:
             pass
 
 
-class Glow(Light):
-    """Has KWin draw the light and the pill."""
+class Sign(Light):
+    """Also says what the assistant is doing. In GNOME the extension asks for that and draws the pill and the wave."""
 
     def __init__(self, bus):
         super().__init__(bus)
@@ -416,7 +420,7 @@ class Glow(Light):
         super().off(now)
 
     def _serve(self):
-        """Answer KWin's questions on a thread of their own, because the others are busy with the work."""
+        """Answer the desktop's questions on a thread of their own, because the others are busy with the work."""
         glib, connection = self._bus.glib, self._bus.connection
         interface = self._bus.gio.DBusNodeInfo.new_for_xml(_STATE_XML).interfaces[0]
         context = glib.MainContext.new()
@@ -432,9 +436,15 @@ class Glow(Light):
         threading.Thread(target=glib.MainLoop.new(context, False).run, daemon=True).start()
         self._served = True
 
-    def _draw(self, job):
+    def _prepare(self):
         if not self._served:
             self._serve()
+
+
+class Glow(Sign):
+    """Has KWin draw the light, the pill and the wave."""
+
+    def _draw(self, job):
         kwin, scripting = "org.kde.KWin", "org.kde.kwin.Scripting"
         call, path = self._bus.call, _file()
         try:

@@ -53,13 +53,13 @@ It is a local [MCP](https://modelcontextprotocol.io) server, so it also works wi
 The assistant describes its work in a few words of your language. If that would repeat text it types, SkyTux shows only
 the kind of step instead, such as "Typing".
 
-None of this takes your clicks, and the assistant does not get it in its pictures. The pill and the wave are only on KDE
-Plasma so far; GNOME and Hyprland have the light. On KDE Plasma, screenshots and screen recordings leave all of it out,
-so the picture above is drawn from the same code and not recorded. On GNOME, screenshots leave out the light.
+None of this takes your clicks, and the assistant does not get it in its pictures. KDE Plasma and
+GNOME have all three, Hyprland only the light so far. On KDE Plasma, screenshots and screen recordings leave all of it
+out, so the picture above is drawn from the same code and not recorded. On GNOME, screenshots leave it out.
 
 ## Write to it from the top of the screen
 
-Only on KDE Plasma. Tell the assistant to listen, and a box opens at the top of the screen. What you write there and send
+Only on KDE Plasma and GNOME. Tell the assistant to listen, and a box opens at the top of the screen. What you write there and send
 with Return arrives in the chat you have open, so you do not have to go back to its window. The box closes while the
 assistant works, and comes back with its answer.
 
@@ -75,7 +75,7 @@ This is an early version.
 | Desktop | Tested | Not supported |
 |---|---|---|
 | **KDE Plasma** | 6.8, on one machine with one monitor at 125% scale | |
-| **GNOME** | Only in containers with one monitor: 51 at 100%, 125% and 200%; 46 (Ubuntu 24.04) and 50 (Ubuntu 26.04) at 100% | Other versions |
+| **GNOME** | Only in containers with one monitor: 51 at 100%, 125% and 200%; 46 (Ubuntu 24.04) and 50 (Ubuntu 26.04) at 100%. The pill, the wave and the box only on 51 at 100% | Other versions |
 | **Hyprland** | 0.57.2, only in a window on another desktop, not in a session of its own | Before 0.57 |
 
 ## Permissions

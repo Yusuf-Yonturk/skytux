@@ -285,6 +285,17 @@ class GnomeTests(unittest.TestCase):
         self.replies["RequestName"] = OSError()
         self.gnome.glow.on(Job())  # the work goes on without the light
 
+    def test_the_box_is_placed_by_the_extension_and_an_old_one_is_named(self):
+        self.replies["Place"] = True
+        self.assertTrue(self.gnome.place(Job(), True))
+        self.gnome.place(Job(), False)
+        self.assertEqual([call[3:] for call in self.calls], [("Place", "(s)", ("focus",)), ("Place", "(s)", ("",))])
+        self.replies["Place"] = BusError("org.freedesktop.DBus.Error.UnknownMethod")
+        desktop = Desktop(shell=self.gnome, portal=SimpleNamespace(usable=True), camera=SimpleNamespace())
+        with patch("skytux.desktop.box.ask") as ask, self.assertRaisesRegex(Stop, "older than SkyTux"):
+            desktop.listen(Job(), "", 1, lambda: True, True)
+        ask.assert_not_called()
+
     def test_text_goes_to_the_field_or_falls_back_to_keys(self):
         keys, seen, moves = [], [], []
         portal = SimpleNamespace(usable=True, connect=lambda job: None, key=lambda code, state, job: keys.append(state),
@@ -753,7 +764,7 @@ class DesktopTests(unittest.TestCase):
 
         with patch("skytux.desktop.box.ask", ask):
             self.assertEqual(self.desktop.listen(Job(), "Done.", 1, lambda: True, False), "Done.")
-        self.assertEqual(seen, [True, False, True])
+        self.assertEqual(seen, [False, True, False, True])
 
     def test_a_paused_desktop_takes_the_monitor_layout_again(self):
         self.backend.pause = lambda: True
