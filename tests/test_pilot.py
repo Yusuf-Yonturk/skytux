@@ -1136,6 +1136,39 @@ class PilotTests(unittest.TestCase):
         self.pilot.screenshot(self.clock, terminal.id)
         self.assertEqual(self.desktop.told, [("ask", terminal.app), ("look", terminal.app)])
 
+    def test_listen_hands_over_what_the_user_types(self):
+        server = Server(lambda: self.desktop, self.pilot.policy, None, None)
+        seen, answers = [], ["open my mail", None, "", "again"]
+
+        def listen(job, say, seconds, waiting, focus):
+            seen.append((say, focus))
+            self.assertTrue(waiting())
+            server._requests.put("x")
+            self.assertFalse(waiting())  # another request ends the wait
+            server._requests.get()
+            return answers.pop(0)
+
+        self.desktop.listen = listen
+        with patch("skytux.mcp.session_lock", side_effect=AssertionError):  # other sessions can go on
+            results = [server._call({"name": "listen", "arguments": args}, None)["content"][0]["text"]
+                       for args in ({}, {"say": "Done."}, {}, {})]
+        self.assertEqual(seen, [("", True), ("Done.", False), ("", False), ("", True)])
+        self.assertEqual(results[0], "The user typed in the box: open my mail")
+        self.assertEqual(results[1], "Nothing yet.")
+        self.assertIn("closed the box", results[2])
+
+    def test_listen_stops_sharing_the_screen_while_nobody_writes(self):
+        server = Server(lambda: self.desktop, self.pilot.policy, None, None)
+        self.desktop.listen = lambda job, say, seconds, waiting, focus: [waiting(), waiting()] and None
+        self.desktop.trace.clear()
+        with patch("skytux.mcp._IDLE", -1):
+            server._call({"name": "listen"}, None)
+        self.assertEqual(self.desktop.trace, ["pause"])
+
+    def test_listen_takes_only_text(self):
+        for args, valid in (({}, True), ({"say": "x"}, True), ({"say": 1}, False), ({"text": "x"}, False)):
+            self.assertEqual(Server._valid_call({"name": "listen", "arguments": args}), valid)
+
     def test_settled_frame_is_the_result(self):
         steps = [{"do": "click", "x": 4, "y": 4}, {"do": "wait_stable"}]
         image = self.shot()
@@ -1316,7 +1349,7 @@ class MCPTests(unittest.TestCase):
         self.assertEqual(results[4]["error"]["code"], -32602)
         self.assertEqual(results[5]["error"]["code"], -32601)
         tools = {tool["name"]: tool for tool in results[6]["result"]["tools"]}
-        self.assertEqual(set(tools), {"windows", "open", "screenshot", "act", "updates"})
+        self.assertEqual(set(tools), {"windows", "open", "screenshot", "act", "listen", "updates"})
         for name, tool in tools.items():
             reads = name in ("windows", "screenshot")
             self.assertEqual(tool["annotations"], {"readOnlyHint": reads, "destructiveHint": not reads,

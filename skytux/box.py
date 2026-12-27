@@ -1,0 +1,117 @@
+"""A box at the top of the screen in which the user writes to the assistant without going to its window.
+
+The window belongs to this process, so the policy never lets the assistant see it or type into it. What comes out of
+it was typed by the user.
+"""
+
+import os
+import time
+
+from .model import Stop, plain
+
+_ENGLISH = {"title": "Write to the assistant", "hint": "What shall I do?", "close": "Stop listening"}
+_TURKISH = {"title": "Asistana yaz", "hint": "Ne yapayım?", "close": "Dinlemeyi bitir"}
+
+_CSS = b"""
+window { background: transparent; }
+.skytux { background: rgba(24, 26, 32, 0.96); border: 1px solid rgba(255, 122, 0, 0.5); border-radius: 21px;
+          padding: 4px 8px; }
+.skytux label { color: #ffffff; font-size: 14px; padding: 6px 8px 4px 8px; }
+.skytux entry { color: #ffffff; caret-color: #ff7a00; background: transparent; border: none; box-shadow: none;
+                outline: none; font-size: 14px; min-height: 32px; }
+.skytux entry selection { background: #ff7a00; color: #181a20; }
+.skytux button { color: #ffb066; background: transparent; border: none; box-shadow: none; text-shadow: none;
+                 min-height: 28px; min-width: 28px; padding: 0; border-radius: 14px; }
+.skytux button:hover { background: rgba(255, 122, 0, 0.25); }
+"""
+# The penguin of the pill.
+_PENGUIN = b"""<svg xmlns="http://www.w3.org/2000/svg" width="28" height="28">
+<circle cx="14" cy="14" r="14" fill="#ff7a00"/><rect x="4" y="3" width="20" height="22" rx="10" fill="#14161b"/>
+<g fill="white"><rect x="6" y="8" width="9" height="11" rx="4.5"/><rect x="13" y="8" width="9" height="11" rx="4.5"/>
+<rect x="8" y="13" width="12" height="10" rx="5"/></g>
+<g fill="#14161b"><rect x="10" y="11" width="3" height="4" rx="1.5"/><rect x="15" y="11" width="3" height="4" rx="1.5"/></g>
+<rect x="11" y="16" width="6" height="4" rx="2" fill="#ff9d2e"/></svg>"""
+
+WIDTH = 520
+
+
+def _penguin(Gtk, GdkPixbuf, GLib):
+    try:
+        loader = GdkPixbuf.PixbufLoader.new_with_type("svg")
+        loader.write(_PENGUIN)
+        loader.close()
+        return Gtk.Image.new_from_pixbuf(loader.get_pixbuf())
+    except GLib.Error:
+        return Gtk.Label(label="SkyTux")  # no SVG support installed
+
+
+def ask(job, say, seconds, place, waiting=lambda: True):
+    """Show the box, with what the assistant has to say, until the user answers.
+
+    Returns the text, "" if the user closed the box, or None if there was no answer in that many seconds or waiting
+    returned False.
+    """
+    import gi
+
+    gi.require_version("Gdk", "3.0")
+    gi.require_version("Gtk", "3.0")
+    from gi.repository import Gdk, GdkPixbuf, GLib, Gtk
+
+    GLib.set_prgname("skytux")
+    if not Gtk.init_check(None)[0]:
+        raise Stop("Could not show the box.")
+    language = next((os.environ[k] for k in ("LC_ALL", "LC_MESSAGES", "LANG") if os.environ.get(k)), "")
+    words = _TURKISH if language.startswith("tr") else _ENGLISH
+    window = Gtk.Window(title=words["title"], decorated=False, resizable=False)
+    window.set_keep_above(True)
+    window.set_skip_taskbar_hint(True)
+    window.set_type_hint(Gdk.WindowTypeHint.UTILITY)
+    screen = window.get_screen()
+    if screen.get_rgba_visual() is not None:
+        window.set_visual(screen.get_rgba_visual())
+    style = Gtk.CssProvider()
+    style.load_from_data(_CSS)
+    Gtk.StyleContext.add_provider_for_screen(screen, style, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+    outside = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+    outside.get_style_context().add_class("skytux")
+    outside.set_size_request(WIDTH, -1)
+    window.add(outside)
+    if say := plain(say, 600).strip():
+        outside.add(Gtk.Label(label=say, wrap=True, max_width_chars=60, xalign=0, selectable=False))
+    row = Gtk.Box(spacing=4)
+    outside.add(row)
+    row.pack_start(_penguin(Gtk, GdkPixbuf, GLib), False, False, 0)
+    entry = Gtk.Entry(placeholder_text=words["hint"], max_length=4000, has_frame=False)
+    row.pack_start(entry, True, True, 0)
+    close = Gtk.Button(label="\u2715", tooltip_text=words["close"], can_focus=False)
+    row.pack_end(close, False, False, 0)
+
+    answer = []
+    entry.connect("activate", lambda _: entry.get_text().strip() and answer.append(entry.get_text().strip()))
+    close.connect("clicked", lambda _: answer.append(""))
+    window.connect("delete-event", lambda *_: answer.append("") or True)
+    window.connect("key-press-event", lambda _, event: event.keyval == Gdk.KEY_Escape and not answer.append(""))
+    window.show_all()
+    context = GLib.MainContext.default()
+    start = time.monotonic()
+    placed = False
+    try:
+        while not answer:
+            job.cancelled.wait(0.015)
+            if job.cancelled.is_set():
+                raise Stop("Cancelled.")
+            while context.iteration(False):
+                pass
+            now = time.monotonic()
+            if not placed:
+                # The desktop still moves it and gives it the keyboard for a moment after it has appeared.
+                placed = place() and now - start > 0.5 or now - start > 2
+            # Whoever is writing gets to finish.
+            if not entry.get_text() and (now - start > seconds or not waiting()):
+                return None
+        return answer[0]
+    finally:
+        window.destroy()
+        Gtk.StyleContext.remove_provider_for_screen(screen, style)
+        while context.iteration(False):
+            pass
