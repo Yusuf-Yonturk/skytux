@@ -61,6 +61,31 @@ workspace.activeWindow = window;
 return true;
 """
 
+_PLACE = """
+const [pid, focus] = target;
+// An earlier box may still be fading out.
+const window = workspace.stackingOrder.filter(w => w.pid === pid && !w.popupWindow && !w.deleted).pop();
+if (!window) return false;
+const area = workspace.clientArea(KWin.MaximizeArea, workspace.activeScreen, workspace.currentDesktop);
+const size = window.frameGeometry;
+const x = Math.round(area.x + (area.width - size.width) / 2), y = area.y + 12;
+window.noBorder = true;
+window.keepAbove = true;
+window.onAllDesktops = true;
+window.skipTaskbar = window.skipPager = window.skipSwitcher = true;
+if (window.excludeFromCapture !== undefined) window.excludeFromCapture = true;
+// KWin gives a new window the keyboard and puts it in the middle, and it does so after the first calls of this.
+if (focus) workspace.activeWindow = window;
+else if (workspace.activeWindow === window) {
+    const before = workspace.stackingOrder.filter(w => w.normalWindow && w.pid !== pid && !w.minimized && !w.hidden
+        && (w.onAllDesktops || w.desktops.some(d => d.id === workspace.currentDesktop.id))).pop();
+    if (before) workspace.activeWindow = before;
+}
+if (Math.abs(size.x - x) < 2 && Math.abs(size.y - y) < 2) return true;
+window.frameGeometry = {x, y, width: size.width, height: size.height};
+return false;
+"""
+
 
 class KWin:
     wheel = 10  # axis steps in one notch of the mouse wheel
@@ -171,6 +196,10 @@ class KWin:
     def activate(self, job, window_id):
         if not self._run(job, _SHOW, window_id):
             raise Stop("The window is no longer available.")
+
+    def place(self, job, focus):
+        """Put this program's own window at the top of the screen. Returns False until it is there."""
+        return self._run(job, _PLACE, [os.getpid(), focus])
 
     def locked(self, job):
         bus = self.bus

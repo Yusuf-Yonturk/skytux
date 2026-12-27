@@ -737,6 +737,24 @@ class DesktopTests(unittest.TestCase):
             raise Stop("x")
         self.assertEqual(seen, [("ask", "brave", False), "on", True])
 
+    def test_the_box_needs_a_desktop_that_can_place_it(self):
+        with self.assertRaisesRegex(Stop, "KDE Plasma"):
+            self.desktop.listen(Job(), "", 1, lambda: True, True)
+
+    def test_the_box_replaces_the_pill_and_goes_to_its_place(self):
+        seen = []
+        self.backend.locked = lambda job: False
+        self.backend.glow = SimpleNamespace(off=lambda now=False: seen.append(now))
+        self.backend.place = lambda job, focus: seen.append(focus) or True
+
+        def ask(job, say, seconds, place, waiting):
+            seen.append(place())
+            return say
+
+        with patch("skytux.desktop.box.ask", ask):
+            self.assertEqual(self.desktop.listen(Job(), "Done.", 1, lambda: True, False), "Done.")
+        self.assertEqual(seen, [True, False, True])
+
     def test_a_paused_desktop_takes_the_monitor_layout_again(self):
         self.backend.pause = lambda: True
         self.desktop._camera = SimpleNamespace(rest=lambda: None)

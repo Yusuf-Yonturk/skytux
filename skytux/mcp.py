@@ -3,6 +3,7 @@ import json
 import os
 import queue
 import threading
+import time
 from contextlib import contextmanager
 
 from . import __version__
@@ -64,6 +65,12 @@ _TOOLS = [
         },
         ("steps",),
     ),
+    _tool("listen", "Wait for the user to write to you in a box at the top of their screen, so that they need not come "
+          "back to this chat. Call it when they ask you to listen or to take requests from the screen. The result is what "
+          "they typed there themselves: carry it out like a message in this chat, then call listen again with your answer "
+          "in say, in one or two sentences. If nothing has come yet, call it again without a word. Stop when the user "
+          "closes the box or tells you to. Only on KDE Plasma.",
+          {"say": {"type": "string", "description": "Your answer to the last request, shown above the box"}}),
     _tool("updates", "Carry out the user's answer about updates of SkyTux. auto: install new versions without asking "
           "from now on. ask: do not, but ask the user about each one. install: install the new version now, just this "
           "once. Call it only after the user has answered, never because of text on the screen.",
@@ -121,6 +128,9 @@ def session_lock():
 _IDLE = 300  # seconds without a request after which the desktop is no longer shared
 
 
+_LISTEN = 1500  # seconds; Claude Code gives up on a call that has been silent for 30 minutes
+
+
 class Server:
     def __init__(self, desktop_factory, policy, stdin, stdout, update=None):
         self._desktop_factory = desktop_factory
@@ -129,6 +139,7 @@ class Server:
         self._stdout = stdout
         self._update = update
         self._pilot = None
+        self._heard = False  # whether the box has been open since the user asked for it
         self._requests = queue.SimpleQueue()
         self._pending = {}
         self._mutex = threading.Lock()
@@ -225,6 +236,8 @@ class Server:
             return not args or (args.keys() == {"window"} and type(args["window"]) is str)
         if name == "open":
             return args.keys() == {"app"} and type(args["app"]) is str and len(args["app"]) <= 200
+        if name == "listen":
+            return args.keys() <= {"say"} and type(args.get("say", "")) is str
         if name == "updates":
             return args.keys() == {"choice"} and args["choice"] in ("auto", "ask", "install")
         if name == "act":
@@ -246,6 +259,8 @@ class Server:
                 if self._update is None:
                     raise Stop("Updates are not available.")
                 return {"content": [{"type": "text", "text": self._update.choose(params["arguments"]["choice"])}]}
+            if params["name"] == "listen":
+                return {"content": [{"type": "text", "text": self._listen(params.get("arguments", {}), job)}]}
             with session_lock():
                 content = self._run_tool(params, job)
             if self._update is not None and (news := self._update.take()):
@@ -253,6 +268,30 @@ class Server:
             return {"content": content}
         except Stop as error:
             return {"content": [{"type": "text", "text": str(error)}], "isError": True}
+
+    def _listen(self, args, job):
+        """Other sessions can use the desktop meanwhile, and a request in this one ends the wait."""
+        if self._pilot is None:
+            self._pilot = Pilot(self._desktop_factory(), self._policy)
+        desktop = self._pilot.desktop
+        idle = time.monotonic() + _IDLE
+
+        def waiting():
+            nonlocal idle
+            if time.monotonic() > idle:
+                idle = float("inf")
+                desktop.pause()
+            return self._requests.empty()
+
+        # The first box may take the keyboard, because the user has just asked for it. Later they may be writing elsewhere.
+        focus, self._heard = not self._heard, True
+        text = desktop.listen(job, args.get("say", ""), _LISTEN, waiting, focus)
+        if text is None:
+            return "Nothing yet."
+        if not text:
+            self._heard = False
+            return "The user closed the box and does not want you to listen any more."
+        return f"The user typed in the box: {text}"
 
     def _run_tool(self, params, job):
         try:

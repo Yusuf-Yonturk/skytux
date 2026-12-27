@@ -57,6 +57,17 @@ None of this takes your clicks, and the assistant does not get it in its picture
 Plasma so far; GNOME and Hyprland have the light. On KDE Plasma, screenshots and screen recordings leave all of it out,
 so the picture above is drawn from the same code and not recorded. On GNOME, screenshots leave out the light.
 
+## Write to it from the top of the screen
+
+Only on KDE Plasma. Tell the assistant to listen, and a box opens at the top of the screen. What you write there and send
+with Return arrives in the chat you have open, so you do not have to go back to its window. The box closes while the
+assistant works, and comes back with its answer.
+
+The first box takes the keyboard. Later ones do not, because you may be writing somewhere else: click in the box first.
+Press Esc in it, or its cross, to end this. The assistant cannot see the box or type into it.
+
+Claude Code moves a wait of more than two minutes to the background, so you can go on using the chat meanwhile.
+
 ## Which desktops
 
 This is an early version.
@@ -227,6 +238,8 @@ rm -r ~/.local/share/gnome-shell/extensions/skytux@yusuf-yonturk.github.io   # G
 - `screenshot` returns one window, or the whole monitor with everything you have not allowed painted black. On Hyprland
   it returns only single windows, because menus of other applications could not be painted over. If you put
   your mouse on something in it, the assistant learns where, so you can say "click this".
+- `listen` opens the box at the top of the screen and returns what you write in it. With `say` it shows the assistant's
+  last answer there.
 - `updates` carries out your answer about new versions of SkyTux.
 - `act` runs up to 30 steps (`click`, `drag`, `scroll`, `type`, `key`, `wait`, `wait_stable`) and returns a new picture.
   With `note` the assistant says what the steps are for, and the pill shows it.

@@ -3,7 +3,7 @@ import os
 import time
 from contextlib import contextmanager
 
-from . import apps
+from . import apps, box
 from .bus import SessionBus
 from .camera import Camera
 from .gnome import Gnome
@@ -229,6 +229,23 @@ class Desktop:
         finally:
             self._lit = False
             glow.off(now=taken)
+
+    def listen(self, job, say, seconds, waiting, focus):
+        """Let the user write to the assistant at the top of the screen. See box.ask."""
+        place = getattr(self._shell, "place", None)
+        if place is None:
+            raise Stop("SkyTux can only listen on KDE Plasma.")
+        if self._shell.locked(job):
+            raise Stop("The screen is locked.")
+        self._shell.glow.off(now=True)  # the pill is in the same place
+
+        def put():
+            try:
+                return place(Job(1, job.cancelled), focus)
+            except Stop:
+                return False
+
+        return box.ask(job, say, seconds, put, waiting)
 
     def rest(self):
         self._camera.rest()
