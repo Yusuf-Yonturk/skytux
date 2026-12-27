@@ -1,27 +1,63 @@
-# SkyTux
+<p align="center"><img src="docs/banner.png" width="100%" alt="SkyTux: Claude, using the windows on your Linux desktop"></p>
 
-[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-yusuf-yonturk-skytux-79469ac3/badge.svg)](https://www.tensorblock.co/mcp/servers/github-yusuf-yonturk-skytux-79469ac3)
-[![As seen on Open Source Alternatives](https://www.opensourcealternatives.to/badge-osa.svg)](https://www.opensourcealternatives.to/item/skytux)
+<p align="center">
+<b>You ask, Claude does it on your screen.</b><br>
+An open-source alternative to OpenAI Skydive for Claude Code on Linux.
+</p>
 
-An open-source alternative to OpenAI Skydive for Claude Code on Linux. SkyTux lets Claude see and use the windows on
-your KDE Plasma 6, GNOME or Hyprland desktop. It is a local [MCP](https://modelcontextprotocol.io) server: Claude asks for
-a picture of a window, then clicks, types, scrolls and presses keys in it. It can also start applications. You see it
-happen on your own screen.
+<p align="center">
+<a href="https://yusufyonturk.com/skytux/">Website</a> ·
+<a href="#install">Install</a> ·
+<a href="#permissions">Permissions</a> ·
+<a href="#risks">Risks</a> ·
+<a href="#tools">Tools</a> ·
+<a href="#how-it-works">How it works</a>
+</p>
 
-![SkyTux asking whether the assistant may use a browser, with the risks and four answers](docs/permission.png)
+<p align="center">
+<a href="https://www.tensorblock.co/mcp/servers/github-yusuf-yonturk-skytux-79469ac3"><img src="https://mcp-index.tensorblock.co/v1/servers/github-yusuf-yonturk-skytux-79469ac3/badge.svg" alt="Indexed on TensorBlock MCP Index"></a>
+<a href="https://www.opensourcealternatives.to/item/skytux"><img src="https://www.opensourcealternatives.to/badge-osa.svg" alt="As seen on Open Source Alternatives"></a>
+</p>
 
-SkyTux does not collect data. It uses the network for one thing: when a session starts, it asks GitHub for the latest
-version and, only if you agree, installs it. See [Update](#update). The pictures do go to the assistant, so its provider receives them.
+<p align="center"><img src="docs/demo.gif" width="800" alt="Claude drawing a sunset over mountains in Affinity with the mouse and keyboard, sped up"></p>
 
-This is an early version. On KDE it has only been tested on one machine, with Plasma 6.8 and one monitor at 125% scale.
-On GNOME it has only been tested in containers with one monitor: GNOME 51 at 100%, 125% and 200%, and GNOME 46
-(Ubuntu 24.04) and 50 (Ubuntu 26.04) at 100%. Other GNOME versions are not supported yet. On Hyprland it has only been tested with version 0.57.2 in a window on
-another desktop, not in a session of its own. Versions before 0.57 are not supported.
+<p align="center"><i>Claude draws a landscape in Affinity through SkyTux. All recordings here are sped up.</i></p>
+
+| Sorting 200 files into folders | Reading a web page and filling in a report |
+|---|---|
+| ![Claude filtering mixed files in Dolphin and moving them into seven folders](docs/demo-files.gif) | ![Claude scrolling through the SkyTux page in a browser, then typing a report in ONLYOFFICE](docs/demo-report.gif) |
+
+## What it does
+
+- **Sees a window** when it asks for a picture of it, and only if you allowed that application.
+- **Clicks, types, scrolls and presses keys** in it, and starts applications.
+- **Works in front of you.** You see everything happen on your own screen. Move the mouse and the current action stops.
+- **Asks first.** It needs your permission before it looks at or uses an application. Known password managers and the
+  lock screen are always blocked.
+- **Collects nothing.** The pictures do go to the assistant, so its provider receives them. SkyTux itself uses the network
+  for one thing: when a session starts, it asks GitHub for the latest version and, only if you agree, installs it. See
+  [Update](#update).
+
+It is a local [MCP](https://modelcontextprotocol.io) server, so it also works with Codex and ChatGPT.
+
+## Which desktops
+
+This is an early version.
+
+| Desktop | Tested | Not supported |
+|---|---|---|
+| **KDE Plasma** | 6.8, on one machine with one monitor at 125% scale | |
+| **GNOME** | Only in containers with one monitor: 51 at 100%, 125% and 200%; 46 (Ubuntu 24.04) and 50 (Ubuntu 26.04) at 100% | Other versions |
+| **Hyprland** | 0.57.2, only in a window on another desktop, not in a session of its own | Before 0.57 |
 
 ## Permissions
 
-When the assistant wants to use an application for the first time, SkyTux opens the window shown above. The assistant
-cannot see it or click in it. Your answers mean:
+When the assistant wants to use an application for the first time, SkyTux opens this window. The assistant cannot see it
+or click in it.
+
+![SkyTux asking whether the assistant may use a browser, with the risks and four answers](docs/permission.png)
+
+Your answers mean:
 
 | Answer | What it allows |
 |---|---|
@@ -47,21 +83,37 @@ show it. On GNOME, screenshots do not show it.
 
 ## Install
 
-On Arch, CachyOS and similar, for KDE Plasma and GNOME:
+**1. Install the packages.** On Arch, CachyOS and similar, for KDE Plasma and GNOME:
 
 ```sh
 sudo pacman -S --needed python-gobject python-pillow gtk3 gst-plugins-base-libs gst-plugin-pipewire
+```
+
+For Hyprland, install these instead:
+
+```sh
+sudo pacman -S --needed python-gobject python-pillow gtk3 grim
+```
+
+**2. Get SkyTux:**
+
+```sh
 git clone https://github.com/Yusuf-Yonturk/skytux.git ~/skytux
+```
+
+**3. Add it to Claude Code:**
+
+```sh
 claude mcp add --scope user skytux --env PYTHONPATH="$HOME/skytux" -- /usr/bin/python3 -P -B -m skytux
 ```
 
-For Codex and ChatGPT, use this instead of the last command:
+For Codex and ChatGPT, use this instead:
 
 ```sh
 codex mcp add skytux --env PYTHONPATH="$HOME/skytux" -- /usr/bin/python3 -P -B -m skytux
 ```
 
-On GNOME, SkyTux also needs its Shell extension, because GNOME does not tell other programs where windows are:
+**4. Only on GNOME, add the Shell extension.** GNOME does not tell other programs where windows are, so SkyTux needs it:
 
 ```sh
 mkdir -p ~/.local/share/gnome-shell/extensions
@@ -74,11 +126,7 @@ Log out and in again, then turn it on:
 gnome-extensions enable skytux@yusuf-yonturk.github.io
 ```
 
-On Hyprland, install these packages instead. The other two commands are the same:
-
-```sh
-sudo pacman -S --needed python-gobject python-pillow gtk3 grim
-```
+### First use
 
 Open the application you want to use, start a new Claude Code session and ask for something like "open Wikipedia in my
 browser". The desktop asks which monitor to share, along with the mouse and keyboard. On GNOME, turn on "Allow Remote
@@ -131,7 +179,6 @@ ln -s ~/skytux/gnome-extension ~/.local/share/gnome-shell/extensions/skytux@yusu
 ```
 
 ### Remove
-
 
 ```sh
 claude mcp remove --scope user skytux
