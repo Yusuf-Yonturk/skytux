@@ -234,9 +234,10 @@ class Desktop:
         """Let the user write to the assistant at the top of the screen. See box.ask."""
         place = getattr(self._shell, "place", None)
         if place is None:
-            raise Stop("SkyTux can only listen on KDE Plasma.")
+            raise Stop("SkyTux can only listen on KDE Plasma and GNOME.")
         if self._shell.locked(job):
             raise Stop("The screen is locked.")
+        place(job, focus)  # nothing to place yet, but this says it when the desktop cannot do it
         self._shell.glow.off(now=True)  # the pill is in the same place
 
         def put():

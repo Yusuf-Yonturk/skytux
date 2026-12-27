@@ -1,11 +1,15 @@
 import json
 
-from .glow import Light
+from .glow import Sign
 from .model import Job, Rect, Scene, Stop, Window
 
 _SHELL = "org.gnome.Shell"
 _OURS = "org.skytux.Shell"
 _MISSING = {f"org.freedesktop.DBus.Error.{name}" for name in ("UnknownMethod", "UnknownObject", "UnknownInterface")}
+
+
+class _Missing(Stop):
+    """The extension does not answer to this."""
 
 
 class Gnome:
@@ -17,7 +21,7 @@ class Gnome:
 
     def __init__(self, bus):
         self.bus = bus
-        self.glow = Light(bus)
+        self.glow = Sign(bus)
 
     def _shell(self, job, method, *args):
         # The object sits on the shell's own connection, so no other program can answer in its place.
@@ -28,8 +32,8 @@ class Gnome:
         except self.bus.glib.Error as error:
             job.check()
             if self.bus.gio.DBusError.get_remote_error(error) in _MISSING:
-                raise Stop("The SkyTux extension is not running in GNOME Shell, or the screen is locked. "
-                           "See Install in the README.") from None
+                raise _Missing("The SkyTux extension is not running in GNOME Shell, or the screen is locked. "
+                               "See Install in the README.") from None
             raise Stop("GNOME Shell could not answer the desktop query.") from None
 
     def look(self, job):
@@ -56,6 +60,14 @@ class Gnome:
         if answer == "moved":
             raise Stop("The focus moved to another window.")
         return answer == "done"
+
+    def place(self, job, focus):
+        """Put this program's own window at the top of the screen. Returns False until it is there."""
+        try:
+            return self._shell(job, "Place", "focus" if focus else "")
+        except _Missing:
+            raise Stop("The SkyTux extension in GNOME is older than SkyTux and cannot do this. Copy it again and log out "
+                       "and in. See Update in the README.") from None
 
     def locked(self, job):
         return self._shell(job, "Locked")
