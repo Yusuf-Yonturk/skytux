@@ -7,6 +7,7 @@ An open-source alternative to OpenAI Skydive for Claude Code on Linux.
 
 <p align="center">
 <a href="https://yusufyonturk.com/skytux/">Website</a> ·
+<a href="#what-you-see-while-it-works">What you see</a> ·
 <a href="#install">Install</a> ·
 <a href="#permissions">Permissions</a> ·
 <a href="#risks">Risks</a> ·
@@ -39,6 +40,22 @@ An open-source alternative to OpenAI Skydive for Claude Code on Linux.
   [Update](#update).
 
 It is a local [MCP](https://modelcontextprotocol.io) server, so it also works with Codex and ChatGPT.
+
+## What you see while it works
+
+<p align="center"><img src="docs/status.gif" width="720" alt="A pill with a penguin that says 'Firefox, filling in the search box', an orange light around the mouse, and a wave where it is about to click"></p>
+
+- **An orange light** surrounds the mouse while the assistant uses it.
+- **A pill at the top of the screen** says which application it is in and what it is doing there. It also shows when the
+  assistant only looks at a window, and when it waits for your permission.
+- **A small wave** spreads from the place it is about to press.
+
+The assistant describes its work in a few words of your language. If that would repeat text it types, SkyTux shows only
+the kind of step instead, such as "Typing".
+
+None of this takes your clicks, and the assistant does not get it in its pictures. The pill and the wave are only on KDE
+Plasma so far; GNOME and Hyprland have the light. On KDE Plasma, screenshots and screen recordings leave all of it out,
+so the picture above is drawn from the same code and not recorded. On GNOME, screenshots leave out the light.
 
 ## Which desktops
 
@@ -77,9 +94,6 @@ screen sharing in the panel.
 
 After five minutes without a request, SkyTux stops sharing the screen, mouse and keyboard, and shares them again with the
 next one. It keeps sharing them if the desktop would have to ask you again.
-
-An orange light surrounds the mouse while the assistant works. On KDE Plasma, screen recordings and screenshots do not
-show it. On GNOME, screenshots do not show it.
 
 ## Install
 
@@ -215,6 +229,7 @@ rm -r ~/.local/share/gnome-shell/extensions/skytux@yusuf-yonturk.github.io   # G
   your mouse on something in it, the assistant learns where, so you can say "click this".
 - `updates` carries out your answer about new versions of SkyTux.
 - `act` runs up to 30 steps (`click`, `drag`, `scroll`, `type`, `key`, `wait`, `wait_stable`) and returns a new picture.
+  With `note` the assistant says what the steps are for, and the pill shows it.
   Before each step it checks that the window is still in front and has not moved. In an allowed application the assistant
   can press Page Up, Page Down, Home and End without taking a picture first, and in a browser it can open a page in a new
   tab. In terminals, code editors, file managers and system settings it always has to look first.
@@ -223,7 +238,8 @@ rm -r ~/.local/share/gnome-shell/extensions/skytux@yusuf-yonturk.github.io   # G
 ## How it works
 
 Input and video go through the XDG desktop portal (RemoteDesktop and ScreenCast). Frames are read from PipeWire. On KDE,
-window positions come from a short KWin script that is loaded over D-Bus. On GNOME, they come from the extension.
+window positions come from a short KWin script that is loaded over D-Bus. Another one draws the light, the pill and the
+wave while the assistant works, and unloads itself afterwards. On GNOME, they come from the extension.
 
 Hyprland's portal does not offer mouse and keyboard, so SkyTux does not use it there. Window positions come from
 Hyprland's command socket, pictures from `grim`, and input goes through a virtual mouse and keyboard. While a launcher or

@@ -3,8 +3,9 @@
 import os
 import re
 import secrets
+from functools import lru_cache
 
-from .model import Job, Stop
+from .model import Job, Stop, plain
 from .policy import tier
 
 _NO_SYSTEMD = {f"org.freedesktop.DBus.Error.{name}" for name in ("ServiceUnknown", "NameHasNoOwner")}
@@ -45,6 +46,21 @@ def find(name):
     if any(tier(label) == "never" for label in names(info)):
         raise Stop("This application is off limits.")
     return info
+
+
+@lru_cache(maxsize=64)
+def label(app):
+    """The name the user knows this application by."""
+    from gi.repository import Gio
+
+    wanted, name = app.strip().casefold(), app.strip()
+    known = [info for info in Gio.AppInfo.get_all() if wanted and wanted in map(
+        str.casefold, (*names(info), info.get_name() or ""))]
+    if known:
+        name = next((info for info in known if info.should_show()), known[0]).get_name()
+    elif name.count(".") > 1:
+        name = name.rsplit(".", 1)[-1]
+    return plain(name, 40)
 
 
 def _expand(line, info):

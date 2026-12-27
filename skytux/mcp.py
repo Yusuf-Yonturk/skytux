@@ -47,6 +47,9 @@ _TOOLS = [
         {
             "image": {"type": "string", "description": "image id from the last result"},
             "window": {"type": "string", "description": "window id or application name, only without image"},
+            "note": {"type": "string", "description": "What these steps are for, in two to six words of the user's "
+                     "language, such as 'filling in the search box'. The user sees it on the screen while they run. "
+                     "Never repeat text you type or anything private."},
             "steps": {"type": "array", "minItems": 1, "maxItems": 30, "items": {
                 "type": "object", "required": ["do"],
                 "properties": {
@@ -225,7 +228,7 @@ class Server:
         if name == "updates":
             return args.keys() == {"choice"} and args["choice"] in ("auto", "ask", "install")
         if name == "act":
-            return "steps" in args and args.keys() <= {"image", "window", "steps"} and all(
+            return "steps" in args and args.keys() <= {"image", "window", "steps", "note"} and all(
                 type(args[key]) is str for key in args.keys() - {"steps"})
         return False
 
@@ -268,8 +271,8 @@ class Server:
             if ("window" in args) == ("image" in args):
                 raise Stop("Give either image or window.")
             if "window" in args:
-                return pilot.act_unseen(job, args["window"], args["steps"])
-            return pilot.act(job, args["image"], args["steps"])
+                return pilot.act_unseen(job, args["window"], args["steps"], args.get("note", ""))
+            return pilot.act(job, args["image"], args["steps"], args.get("note", ""))
         finally:
             if self._pilot is not None:
                 try:

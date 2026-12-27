@@ -251,6 +251,7 @@ class Desktop:
         self.usable = True
         self.trace = []
         self.lit = 0
+        self.told = []
         self.picture_hook = None
         self.during_hook = None
         self.effects = frozenset()
@@ -287,9 +288,17 @@ class Desktop:
     def locked(self, job):
         return self.is_locked
 
-    def glowing(self, job):
+    def glowing(self, job, app=None, note=""):
         self.lit += 1
+        self.told.append(("glow", app, note))
         return nullcontext()
+
+    def telling(self, job, doing, app, brief=False):
+        self.told.append((doing, app))
+        return nullcontext()
+
+    def tell(self, doing, app=None, mouse=True, point=None):
+        self.told.append((doing, point))
 
     def rest(self):
         self.trace.append("rest")
@@ -1091,9 +1100,9 @@ class PilotTests(unittest.TestCase):
 
     def test_act_needs_exactly_one_of_image_and_window(self):
         server = Server(lambda: self.desktop, self.pilot.policy, None, None)
-        server._pilot = SimpleNamespace(desktop=self.desktop, act=lambda job, image, steps: ("seen", image),
-                                        act_unseen=lambda job, window, steps: ("unseen", window))
-        for args, result in (({"image": "a"}, ("seen", "a")), ({"window": "b"}, ("unseen", "b")),
+        server._pilot = SimpleNamespace(desktop=self.desktop, act=lambda job, image, steps, note: ("seen", image),
+                                        act_unseen=lambda job, window, steps, note: ("unseen", window))
+        for args, result in (({"image": "a", "note": "x"}, ("seen", "a")), ({"window": "b"}, ("unseen", "b")),
                              ({"image": "a", "window": "b"}, None), ({}, None)):
             call = {"name": "act", "arguments": args | {"steps": []}}
             with self.subTest(args=args):
@@ -1103,8 +1112,29 @@ class PilotTests(unittest.TestCase):
                         server._run_tool(call, self.clock)
                 else:
                     self.assertEqual(server._run_tool(call, self.clock), result)
-        for args in ({"image": 1, "steps": []}, {"image": "a"}, {"image": "a", "steps": [], "other": 1}):
+        for args in ({"image": 1, "steps": []}, {"image": "a"}, {"image": "a", "steps": [], "note": 1}, {"image": "a", "steps": [], "other": 1}):
             self.assertFalse(server._valid_call({"name": "act", "arguments": args}))
+
+    def test_the_user_is_told_what_happens_and_where(self):
+        steps = [{"do": "click", "x": 4, "y": 4}, {"do": "type", "text": "Secret 1"}]
+        image = self.shot()
+        self.desktop.told.clear()
+        self.pilot.act(self.clock, image, steps, "filling in the form")
+        app = self.pilot.shots[image].target.app
+        point = self.pilot.shots[image].logical(4, 4)
+        self.assertEqual(self.desktop.told, [("glow", app, "filling in the form"), ("click", point), ("type", None)])
+        self.desktop.told.clear()
+        self.pilot.act(self.clock, self.shot(), steps, "typing SECRET 1")
+        self.assertIn(("glow", app, ""), self.desktop.told)
+        self.assertNotIn("SECRET", str(self.desktop.told))
+
+    def test_the_user_is_told_about_a_question_and_a_look(self):
+        terminal = replace(OTHER, app="org.kde.konsole")
+        self.desktop.windows = (terminal,)
+        self.desktop.active = terminal.id
+        self.consent.answer = "now"
+        self.pilot.screenshot(self.clock, terminal.id)
+        self.assertEqual(self.desktop.told, [("ask", terminal.app), ("look", terminal.app)])
 
     def test_settled_frame_is_the_result(self):
         steps = [{"do": "click", "x": 4, "y": 4}, {"do": "wait_stable"}]

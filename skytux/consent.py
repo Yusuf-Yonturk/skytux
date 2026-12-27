@@ -7,10 +7,9 @@ by the assistant would not do: text on a web page could talk it into claiming on
 import json
 import os
 import time
-import unicodedata
 from pathlib import Path
 
-from .model import Stop
+from .model import Stop, plain
 
 _ENGLISH = {
     "title": "SkyTux permission",
@@ -72,11 +71,6 @@ def remember(app):
     draft.replace(path)
 
 
-def _plain(text, limit):
-    text = "".join(c if unicodedata.category(c)[0] != "C" else " " for c in text)
-    return text if len(text) <= limit else text[:limit] + "..."
-
-
 def ask(job, window, tier, steps=None, raise_window=lambda: None):
     """Show the risks and return the user's choice: "now", "app", "all", or None for a refusal.
 
@@ -109,7 +103,7 @@ def ask(job, window, tier, steps=None, raise_window=lambda: None):
     box = dialog.get_content_area()
     box.set_spacing(12)
     box.set_border_width(18)
-    app, title = _plain(window.app, 60), _plain(window.title, 80)
+    app, title = plain(window.app, 60), plain(window.title, 80)
     title = title or app  # GNOME tells titles only while the screen is shared
     action = words["look"].format(title=title) if steps is None else words["steps"].format(count=len(steps), title=title)
     question = Gtk.Label(wrap=True, max_width_chars=60, xalign=0)

@@ -6,6 +6,7 @@ Pixels: positions in a picture. Only view.py converts between them.
 
 import threading
 import time
+import unicodedata
 from dataclasses import dataclass, field
 
 
@@ -91,3 +92,9 @@ class Job:
         self.check()
         self.cancelled.wait(max(0, min(seconds, self.left)))
         self.check()
+
+
+def plain(text, limit):
+    """Text from elsewhere as one line that cannot disturb what stands around it."""
+    text = "".join(c if unicodedata.category(c)[0] != "C" else " " for c in text)
+    return text if len(text) <= limit else text[:limit] + "..."
