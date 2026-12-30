@@ -72,7 +72,8 @@ Claude Code moves a wait of more than two minutes to the background, so you can 
 
 Only on KDE Plasma. Tell the assistant to do something in the background, and it works on a second desktop that is on no
 monitor and has a mouse and keyboard of its own. You go on with your own work. A small blue bar at the top of your screen
-says what it is doing there, and its Stop button ends the work at once.
+says what it is doing there, and its Stop button ends the work at once. Its Watch button opens a window that shows that
+desktop live. You can only watch there: clicks and keys in that window do nothing. It closes when the work is done.
 
 When the work is done, the bar says so and asks whether to open the files that came out of it. The question stays until you
 answer it. The first time, you can untick "Ask every time" there. Files then open without a question, and the bar only tells
@@ -84,7 +85,7 @@ you. If your screen was locked, it waits until you are back. You can change your
 - Applications that need X11 do not work there, for example those that run in Wine.
 - The hidden desktop takes about 200 MB of memory, and as much more as the applications on it need. All of that is free
   again when the work ends.
-- You do not see what it does, and moving your mouse does not stop it. It still needs your permission for each
+- Moving your mouse does not stop it. It still needs your permission for each
   application, and asks on your screen.
 - Your files are the same in both places. Do not work on the same file at the same time.
 - Stop closes everything on that desktop. What was not saved is lost.

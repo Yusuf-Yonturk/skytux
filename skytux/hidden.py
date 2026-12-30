@@ -385,11 +385,12 @@ class Pictures:
     def __init__(self, bus):
         self._bus = bus
 
-    def picture(self, job, patience=0.2):
+    def picture(self, job, patience=0.2, pointer=False):
         from PIL import Image
 
         job.check()
         bus, chunks = self._bus, []
+        options = {"include-cursor": bus.glib.Variant("b", pointer)}
         reader, writer = os.pipe()
 
         def read():
@@ -406,7 +407,7 @@ class Pictures:
         try:
             answer, _ = bus.connection.call_with_unix_fd_list_sync(
                 "org.kde.KWin", "/org/kde/KWin/ScreenShot2", "org.kde.KWin.ScreenShot2", "CaptureArea",
-                bus.glib.Variant("(iiuua{sv}h)", (0, 0, *_SIZE, {}, index)), None, bus.gio.DBusCallFlags.NO_AUTO_START,
+                bus.glib.Variant("(iiuua{sv}h)", (0, 0, *_SIZE, options, index)), None, bus.gio.DBusCallFlags.NO_AUTO_START,
                 max(1, int(min(5, job.left) * 1000)), handles, None)
         except bus.glib.Error:
             job.check()
@@ -438,7 +439,7 @@ class Hidden(Desktop):
         self.job = None  # the call that is running
         self._session = Session(Job(20))
         try:
-            self._panel = Panel(self._stop)
+            self._panel = Panel(self._stop, self._session.address)
             shown = Shell(self._session, self._panel, shell)
             super().__init__(shell=shown, portal=Hands(self._session), camera=Pictures(shown.bus))
         except BaseException:

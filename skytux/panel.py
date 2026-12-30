@@ -11,17 +11,17 @@ import subprocess
 import sys
 import threading
 
-from . import apps, settings
+from . import apps, settings, watch
 from .glow import words
 from .model import Stop, plain
 
 _WORDS = {
-    "en": {"title": "SkyTux in the background", "stop": "Stop", "start": "Working in the background",
+    "en": {"title": "SkyTux in the background", "stop": "Stop", "watch": "Watch", "start": "Working in the background",
            "done": "The work in the background is done", "ask": "The work is done. Shall I open it?", "open": "OK",
            "each": "Ask every time", "settings": "Settings", "opened": "Opened", "close": "Close",
            "failed": "Could not be opened",
            "hint": "You are offered this only the first time. Later you can change it in the settings, with the gear."},
-    "tr": {"title": "SkyTux arka planda", "stop": "Durdur", "start": "Arka planda çalışıyor",
+    "tr": {"title": "SkyTux arka planda", "stop": "Durdur", "watch": "İzle", "start": "Arka planda çalışıyor",
            "done": "Arka plandaki iş bitti", "ask": "Arka plandaki iş bitti. Açayım mı?", "open": "Tamam",
            "each": "Her seferinde sor", "settings": "Ayarlar", "opened": "Açıldı", "close": "Kapat",
            "failed": "Açılamadı",
@@ -33,7 +33,7 @@ _NEWS = 10  # seconds for which the bar stays when there is nothing to answer
 class Panel:
     """The server's end of it. Has the methods of the light, which shows the same on the user's own desktop."""
 
-    def __init__(self, stopped):
+    def __init__(self, stopped, address=""):
         self._stopped = stopped
         self._words = words()
         self._app = self._note = ""
@@ -42,7 +42,7 @@ class Panel:
         self._over = threading.Event()  # set when the bar has taken over what is left to do
         try:
             self._process = subprocess.Popen(
-                [sys.executable, "-P", "-B", "-m", "skytux.panel"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                [sys.executable, "-P", "-B", "-m", "skytux.panel", address], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL, text=True, encoding="utf-8", start_new_session=True,
                 env={**os.environ, "PYTHONPATH": os.path.dirname(os.path.dirname(os.path.abspath(__file__)))})
             ready = self._process.stdout.readline()
@@ -158,6 +158,27 @@ def main():
     stop = Gtk.Button(label=own["stop"], can_focus=False)
     stop.get_style_context().add_class("word")
     row.pack_end(stop, False, False, 0)
+    look = Gtk.Button(label=own["watch"], can_focus=False)
+    look.get_style_context().add_class("word")
+    views = []  # the window in which the user watches, if it has been opened
+
+    def unwatch():
+        for view in views:
+            view.terminate()
+            view.wait()
+        views.clear()
+
+    def watched(_):
+        unwatch()  # a new one comes up in front, the old one may be behind other windows
+        try:
+            views.append(watch.show(address))
+        except OSError:
+            pass
+
+    look.connect("clicked", watched)
+    address = sys.argv[1] if len(sys.argv) > 1 else ""
+    if address:
+        row.pack_end(look, False, False, 0)
 
     over = []  # filled once the work is done
     height = [0]
@@ -233,7 +254,10 @@ def main():
     def finished(files):
         over.append(True)
         tell("done")
+        unwatch()
         row.remove(stop)
+        if look.get_parent():
+            row.remove(look)
         close = Gtk.Button(label="\u2715", tooltip_text=own["close"], can_focus=False)
         close.connect("clicked", stopped)
         row.pack_end(close, False, False, 0)
@@ -324,6 +348,7 @@ def main():
     GLib.timeout_add(15, place)
     threading.Thread(target=read, daemon=True).start()
     Gtk.main()
+    unwatch()
     return 0
 
 

@@ -417,6 +417,57 @@ panel.main()""")
         until(lambda: opened.read_text().count(file) == 3)
         self.assertFalse(settings.opens())
 
+    def test_the_user_can_watch_until_the_work_is_done(self):
+        """The real bar and the real window, on the hidden desktop that they show."""
+        session = Session(Job(20))
+        self.addCleanup(session.close)
+        shell, hands = Shell(session, None, None), Hands(session)
+        hands.connect(Job(5))
+        folder, root = session.folder, Path(__file__).resolve().parents[1]
+        fifo, out = folder / "in", folder / "out"
+        os.mkfifo(fifo)
+        session.run("/bin/sh", ["sh", "-c", f"cd {root}; exec {sys.executable} -B -m skytux.panel $DBUS_SESSION_BUS_ADDRESS "
+                                f"< {fifo} > {out}"], None)
+        pipe = open(fifo, "w", buffering=1)
+        self.addCleanup(pipe.close)
+
+        def until(true):
+            end = time.monotonic() + 8
+            while not (result := true()):
+                self.assertLess(time.monotonic(), end)
+                time.sleep(0.03)
+            return result
+
+        def press(x, y):
+            hands.move((x, y), Job(5))
+            hands.button(272, 1, Job(5))
+            hands.button(272, 0, Job(5))
+
+        def watching():
+            return [window for window in shell.look(Job(5)).windows if window.frame.height > 200]
+
+        until(lambda: "ready" in out.read_text())
+        bar, = shell.look(Job(5)).windows
+        button = bar.frame.x + bar.frame.width - 110, bar.frame.y + bar.frame.height / 2
+        press(*button)
+        first, = until(watching)
+        press(*button)  # brings it to the front, and does not open a second one
+        second, = until(lambda: [window for window in watching() if window.pid != first.pid])
+        self.assertEqual(len(watching()), 1)
+        self.assertNotIn("stop", out.read_text())
+        # It shows the mouse of that desktop, which the picture for the assistant does not.
+        pictures = Pictures(shell.bus)
+        views = []
+        for x in (200, 1200):
+            hands.move((x, 850), Job(5))
+            time.sleep(0.8)
+            frame = second.frame
+            views.append(pictures.picture(Job(5)).crop((int(frame.x) + 8, int(frame.y) + 60, int(frame.x + frame.width) - 8,
+                                                        int(frame.y + frame.height) - 14)).tobytes())
+        self.assertNotEqual(*views)
+        pipe.write(json.dumps({"done": []}) + "\n")
+        until(lambda: not watching())
+
     def test_nothing_is_left_when_the_server_dies_while_it_starts(self):
         code = """
 import sys, threading, time
@@ -536,7 +587,7 @@ class HiddenTests(unittest.TestCase):
         self.front = SimpleNamespace(raise_own=lambda job: self.trace.append("raise"))
 
         class Bar:
-            def __init__(bar, stopped):
+            def __init__(bar, stopped, address):
                 self.stop = stopped
 
             def close(bar):
