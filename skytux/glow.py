@@ -107,6 +107,7 @@ QuickWindow.Window {
         dbusInterface: "org.skytux.Glow"
         method: "State"
         onFinished: answer => {
+            pill.dodge();
             pill.app = answer[0];
             pill.doing = answer[1];
             glow.lit = answer[2];
@@ -226,11 +227,20 @@ QuickWindow.Window {
         readonly property rect area: KWin.Workspace.clientArea(KWin.Workspace.MaximizeArea,
             KWin.Workspace.screenAt(KWin.Workspace.cursorPos) ?? KWin.Workspace.activeScreen,
             KWin.Workspace.currentDesktop)
+        property real top: area.y
+
+        function dodge() {
+            // Below the blue bar of the background work, if there is one. KWin does not tell when that moves.
+            top = KWin.Workspace.stackingOrder.filter(w => String(w.resourceClass) === "skytux"
+                && w.keepAbove && w.skipTaskbar && !w.deleted
+                && Math.abs(w.frameGeometry.x + w.frameGeometry.width / 2 - area.x - area.width / 2) < 3)
+                .reduce((y, w) => Math.max(y, w.frameGeometry.y + w.frameGeometry.height - 4), area.y);
+        }
 
         width: 640
         height: 64
         x: Math.round(area.x + (area.width - width) / 2)
-        y: Math.round(area.y)
+        y: Math.round(top)
         title: "skytux-pill"
         color: "transparent"
         flags: glow.flags

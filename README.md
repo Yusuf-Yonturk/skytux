@@ -71,7 +71,7 @@ Claude Code moves a wait of more than two minutes to the background, so you can 
 ## Let it work in the background
 
 Only on KDE Plasma. Tell the assistant to do something in the background, and it works on a second desktop that is on no
-monitor and has a mouse and keyboard of its own. You go on with your own work. A small bar in the corner of your screen
+monitor and has a mouse and keyboard of its own. You go on with your own work. A small blue bar at the top of your screen
 says what it is doing there, and its Stop button ends the work at once.
 
 When the work is done, the bar says so and asks whether to open the files that came out of it. The question stays until you

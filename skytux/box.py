@@ -42,17 +42,22 @@ _PAUSE = 120  # seconds after which a text that nobody goes on with no longer ke
 _draft = ""  # such a text. The next box has it again. It is never written anywhere.
 
 
-def penguin(Gtk, GdkPixbuf, GLib):
+def _blue(data):
+    """The same in the color of the work in the background."""
+    return (data.replace(b"255, 122, 0", b"47, 140, 255").replace(b"#ff7a00", b"#2f8cff").replace(b"#ffb066", b"#8cc4ff"))
+
+
+def penguin(Gtk, GdkPixbuf, GLib, blue=False):
     try:
         loader = GdkPixbuf.PixbufLoader.new_with_type("svg")
-        loader.write(_PENGUIN)
+        loader.write(_blue(_PENGUIN) if blue else _PENGUIN)
         loader.close()
         return Gtk.Image.new_from_pixbuf(loader.get_pixbuf())
     except GLib.Error:
         return Gtk.Label(label="SkyTux")  # no SVG support installed
 
 
-def frame(window, width):
+def frame(window, width, blue=False):
     """Make this undecorated window a dark pill. Returns the box for what is in it, and a function that undoes the style."""
     from gi.repository import Gdk, Gtk
 
@@ -63,7 +68,7 @@ def frame(window, width):
     if screen.get_rgba_visual() is not None:
         window.set_visual(screen.get_rgba_visual())
     style = Gtk.CssProvider()
-    style.load_from_data(_CSS)
+    style.load_from_data(_blue(_CSS) if blue else _CSS)
     Gtk.StyleContext.add_provider_for_screen(screen, style, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
     outside = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
     outside.get_style_context().add_class("skytux")

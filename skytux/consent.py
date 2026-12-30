@@ -22,7 +22,7 @@ _ENGLISH = {
     "all": "\"All applications\" also covers terminals and system settings, and you are not asked again until you change that in the settings of SkyTux. Password "
            "managers stay off limits as far as they are recognized.",
     "mouse": "Moving the mouse interrupts what the assistant is doing.",
-    "bar": "This is for its work in the background. The Stop button in the corner ends that; moving the mouse does not.",
+    "bar": "This is for its work in the background. The Stop button in the blue bar at the top ends that; moving the mouse does not.",
     "look": "It wants to look at the window: {title}",
     "steps": "It wants to do these {count} steps in: {title}",
     "deny": "Deny",
@@ -41,7 +41,7 @@ _TURKISH = {
     "all": "\"Bütün uygulamalar\" terminalleri ve sistem ayarlarını da kapsar, SkyTux ayarlarından değiştirene kadar bir daha sorulmaz. Parola "
            "yöneticileri tanınabildikleri ölçüde yasak kalır.",
     "mouse": "Fareyi oynatmak asistanın o an yaptığı işi yarıda keser.",
-    "bar": "Bu izin arka planda yaptığı iş için. O işi köşedeki Durdur düğmesi bitirir, fareyi oynatmak bitirmez.",
+    "bar": "Bu izin arka planda yaptığı iş için. O işi üstteki mavi çubuktaki Durdur düğmesi bitirir, fareyi oynatmak bitirmez.",
     "look": "Şu pencereye bakmak istiyor: {title}",
     "steps": "Şu pencerede {count} adım yapmak istiyor: {title}",
     "deny": "Reddet",

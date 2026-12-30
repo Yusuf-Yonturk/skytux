@@ -1,4 +1,4 @@
-"""A small bar in the corner of the user's screen that says what the assistant does in the background, and stops it.
+"""A small blue bar at the top of the user's screen that says what the assistant does in the background, and stops it.
 
 It runs as a process of its own, because it has to answer while the server is busy. The server writes one line of JSON for
 each change and closes the pipe at the end. The bar writes "stop" when the user presses the button. When the work is done,
@@ -141,12 +141,18 @@ def main():
     own = _WORDS[settings.language()]
     window = Gtk.Window(title=own["title"], decorated=False, resizable=False)
     window.set_accept_focus(False)
-    outside, _ = box.frame(window, 430)  # always the same width, or it would jump about with every change
+    outside, _ = box.frame(window, 430, blue=True)  # always the same width, or it would jump about with every change
     row = Gtk.Box(spacing=4)
     outside.add(row)
-    row.pack_start(box.penguin(Gtk, GdkPixbuf, GLib), False, False, 0)
-    text = Gtk.Label(label=own["start"], xalign=0, ellipsize=Pango.EllipsizeMode.END, max_width_chars=1)
+    row.pack_start(box.penguin(Gtk, GdkPixbuf, GLib, blue=True), False, False, 0)
+    text = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END, max_width_chars=1)
     row.pack_start(text, True, True, 0)
+
+    def write(app, doing):
+        parts = [f"<b>{GLib.markup_escape_text(app)}</b>"] if app else []
+        text.set_markup("  ".join([*parts, f'<span foreground="#8cc4ff">{GLib.markup_escape_text(doing)}</span>']))
+
+    write("", own["start"])
     stop = Gtk.Button(label=own["stop"], can_focus=False)
     stop.get_style_context().add_class("word")
     row.pack_end(stop, False, False, 0)
@@ -176,7 +182,7 @@ def main():
     def place():
         tries.append(1)
         try:
-            done = shell.place(Job(1), False, corner=True)
+            done = shell.place(Job(1), False)
         except Stop:
             done = False
         if done or len(tries) >= 40:
@@ -229,7 +235,7 @@ def main():
         close = Gtk.Button(label="\u2715", tooltip_text=own["close"], can_focus=False)
         close.connect("clicked", stopped)
         row.pack_end(close, False, False, 0)
-        text.set_text(own["done"])
+        write("", own["done"])
         home = os.path.expanduser("~")
         names = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.MIDDLE, max_width_chars=1, no_show_all=not files)
         hint = Gtk.Label(label=own["hint"], xalign=0, wrap=True, max_width_chars=50)
@@ -291,7 +297,7 @@ def main():
         if "done" in said:
             finished(said["done"])
             return False
-        text.set_text(": ".join(filter(None, (said["app"], said["doing"]))))
+        write(said["app"], said["doing"])
         return False
 
     def read():
