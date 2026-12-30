@@ -221,7 +221,8 @@ time it uses SkyTux. The first time it also asks whether SkyTux may install new 
   SkyTux controls your mouse and keyboard, so agree only if you trust this repository that much.
 - If you say no, the assistant asks you about each new version.
 
-A new version works once you start a new chat. To change your answer, tell the assistant or use the
+A new version works once you start a new chat. The first time you use it, the assistant tells you in a sentence or two what is
+new, and not again after that. To change your answer, tell the assistant or use the
 settings. Without a connection, SkyTux says nothing. To turn the check off, add
 `SKYTUX_UPDATES=0` after the `PYTHONPATH` value in the command above.
 

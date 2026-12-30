@@ -112,7 +112,8 @@ _INSTRUCTIONS = (
     "ends with a line 'SkyTux version: ...'. Tell them in a few words whether it is up to date, or a newer version is "
     "available or was installed. If automatic updates are not decided yet, also ask whether SkyTux may install new "
     "versions by itself from now on, and pass on the answer with updates: auto for yes, ask for no. If they are off and "
-    "there is a newer version, ask whether to install it now, and call updates with install only if they say yes."
+    "there is a newer version, ask whether to install it now, and call updates with install only if they say yes. "
+    "If a result has a line 'New in SkyTux ...', tell the user what is new in one or two short sentences, once."
 )
 _SUPPORTED = {"2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"}
 _PARSE_ERROR = object()
@@ -195,12 +196,13 @@ class _Behind:
 
 
 class Server:
-    def __init__(self, desktop_factory, policy, stdin, stdout, update=None, saved=None):
+    def __init__(self, desktop_factory, policy, stdin, stdout, update=None, saved=None, news=None):
         self._desktop_factory = desktop_factory
         self._policy = policy
         self._stdin = stdin
         self._stdout = stdout
         self._update = update
+        self._news = news  # says once what this version brings
         self._saved = saved  # tells which applications the user has allowed for good
         self._settings = None  # the window with the settings, if it has been opened
         self._pilot = None
@@ -367,6 +369,10 @@ class Server:
         """Add what the user should hear about a new version, once."""
         if self._update is not None and (news := self._update.take()):
             content = [*content, {"type": "text", "text": news}]
+        if self._news is not None:
+            take, self._news = self._news, None
+            if news := take():
+                content = [*content, {"type": "text", "text": news}]
         return content
 
     def _front(self):
