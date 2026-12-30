@@ -1,7 +1,8 @@
 """A small blue bar at the top of the user's screen that says what the assistant does in the background, and stops it.
 
 It runs as a process of its own, because it has to answer while the server is busy. The server writes one line of JSON for
-each change and closes the pipe at the end. The bar writes "stop" when the user presses the button. When the work is done,
+each change and closes the pipe at the end. The bar writes "stop" when the user presses the button, and "held" and
+"free" when they take part themselves and when that is over. When the work is done,
 the bar tells the user, opens the files if they want that, and no longer needs the server.
 """
 
@@ -16,12 +17,12 @@ from .glow import words
 from .model import Stop, plain
 
 _WORDS = {
-    "en": {"title": "SkyTux in the background", "stop": "Stop", "watch": "Watch", "start": "Working in the background",
+    "en": {"title": "SkyTux in the background", "stop": "Stop", "watch": "Watch", "mine": "You control it, the assistant waits", "start": "Working in the background",
            "done": "The work in the background is done", "ask": "The work is done. Shall I open it?", "open": "OK",
            "each": "Ask every time", "settings": "Settings", "opened": "Opened", "close": "Close",
            "failed": "Could not be opened",
            "hint": "You are offered this only the first time. Later you can change it in the settings, with the gear."},
-    "tr": {"title": "SkyTux arka planda", "stop": "Durdur", "watch": "İzle", "start": "Arka planda çalışıyor",
+    "tr": {"title": "SkyTux arka planda", "stop": "Durdur", "watch": "İzle", "mine": "Sen yönetiyorsun, asistan bekliyor", "start": "Arka planda çalışıyor",
            "done": "Arka plandaki iş bitti", "ask": "Arka plandaki iş bitti. Açayım mı?", "open": "Tamam",
            "each": "Her seferinde sor", "settings": "Ayarlar", "opened": "Açıldı", "close": "Kapat",
            "failed": "Açılamadı",
@@ -33,8 +34,9 @@ _NEWS = 10  # seconds for which the bar stays when there is nothing to answer
 class Panel:
     """The server's end of it. Has the methods of the light, which shows the same on the user's own desktop."""
 
-    def __init__(self, stopped, address=""):
+    def __init__(self, stopped, address="", display="", hold=lambda on: None):
         self._stopped = stopped
+        self._hold = hold  # told whether the user works there themselves
         self._words = words()
         self._app = self._note = ""
         self._said = None
@@ -42,7 +44,7 @@ class Panel:
         self._over = threading.Event()  # set when the bar has taken over what is left to do
         try:
             self._process = subprocess.Popen(
-                [sys.executable, "-P", "-B", "-m", "skytux.panel", address], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                [sys.executable, "-P", "-B", "-m", "skytux.panel", address, display], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL, text=True, encoding="utf-8", start_new_session=True,
                 env={**os.environ, "PYTHONPATH": os.path.dirname(os.path.dirname(os.path.abspath(__file__)))})
             ready = self._process.stdout.readline()
@@ -62,6 +64,8 @@ class Panel:
             if line.strip() == "stop":
                 self._stopped()
                 return
+            if line.strip() in ("held", "free"):
+                self._hold(line.strip() == "held")
             if line.strip() == "done":
                 self._over.set()
                 self._process.wait()
@@ -161,22 +165,39 @@ def main():
     look = Gtk.Button(label=own["watch"], can_focus=False)
     look.get_style_context().add_class("word")
     views = []  # the window in which the user watches, if it has been opened
+    mine = [False]  # whether they are taking part there
+    latest = ["", own["start"]]
+
+    def hold(view, on):
+        if view in views and on != mine[0]:
+            mine[0] = on
+            write(*(("", own["mine"]) if on else latest))
+            if not over:
+                tell("held" if on else "free")
+        return False
+
+    def follow(view):
+        for line in view.stdout:
+            GLib.idle_add(hold, view, line.strip() == "held")
+        GLib.idle_add(hold, view, False)  # it has been closed
 
     def unwatch():
         for view in views:
             view.terminate()
             view.wait()
+            hold(view, False)
         views.clear()
 
     def watched(_):
         unwatch()  # a new one comes up in front, the old one may be behind other windows
         try:
-            views.append(watch.show(address))
+            views.append(watch.show(address, display))
         except OSError:
-            pass
+            return
+        threading.Thread(target=follow, args=(views[0],), daemon=True).start()
 
     look.connect("clicked", watched)
-    address = sys.argv[1] if len(sys.argv) > 1 else ""
+    address, display = sys.argv[1:3] if len(sys.argv) > 2 else ("", "")
     if address:
         row.pack_end(look, False, False, 0)
 
@@ -334,7 +355,9 @@ def main():
         if "done" in said:
             finished(said["done"])
             return False
-        write(said["app"], said["doing"])
+        latest[:] = said["app"], said["doing"]
+        if not mine[0]:
+            write(*latest)
         return False
 
     def read():

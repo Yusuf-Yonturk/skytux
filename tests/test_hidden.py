@@ -28,6 +28,11 @@ class Behind(Desktop):
     alone = True
     told = True
     done = None
+    touched = False
+
+    def wait(self, job):
+        while getattr(self, "held", False):
+            job.sleep(0.01)
 
     def close(self, files=None):
         super().close()
@@ -123,6 +128,35 @@ class ServerTests(unittest.TestCase):
         self.assertFalse(self.call("windows")[0])  # the user's own desktop is another matter
         self.assertFalse(self.call("open", app="Other", background=True, go_on=True)[0])
         self.assertEqual(len(self.front.behind), 2)
+
+    def test_the_assistant_waits_while_the_user_takes_part(self):
+        self.call("open", app="Other", background=True)
+        behind = self.front.behind[0]
+        image = json.loads(self.call("screenshot", window=TARGET.id, background=True)[1])["image"]
+
+        def hold():
+            behind.during_hook = None
+            behind.held = behind.touched = True
+            behind.job.cancelled.set()
+            threading.Timer(0.3, setattr, (behind, "held", False)).start()
+
+        behind.during_hook = hold
+        failed, text = self.call("act", image=image, steps=KEY, background=True)
+        self.assertTrue(failed)
+        self.assertIn("has taken over", text)
+        start = time.monotonic()
+        failed, text = self.call("act", image=image, steps=KEY, background=True)  # it does not know what has changed
+        self.assertGreater(time.monotonic() - start, 0.1)
+        self.assertTrue(failed)
+        self.assertIn("Take a new screenshot", text)
+        self.assertTrue(self.call("act", image=image, steps=KEY, background=True)[0])  # the old one is of no use
+        image = json.loads(self.call("screenshot", window=TARGET.id, background=True)[1])["image"]
+        self.assertFalse(self.call("act", image=image, steps=KEY, background=True)[0])
+        behind.held = behind.touched = True
+        threading.Timer(0.3, setattr, (behind, "held", False)).start()
+        start = time.monotonic()
+        self.assertFalse(self.call("finish")[0])
+        self.assertGreater(time.monotonic() - start, 0.2)
 
     def test_a_desktop_that_has_ended_is_replaced_by_open_only(self):
         self.call("open", app="Other", background=True)
@@ -308,6 +342,14 @@ line = input(); open({str(out)!r}, "w").write(line); print("stop", flush=True); 
         self.assertTrue(self.stopped.wait(5))
         self.assertEqual(out.read_text(), '{"app": "nobody-knows-this", "doing": "reading notes"}')
 
+    def test_it_says_when_the_user_takes_part(self):
+        heard = []
+        self.addCleanup(setattr, panel.Panel.__init__, "__defaults__", panel.Panel.__init__.__defaults__)
+        panel.Panel.__init__.__defaults__ = ("", "", heard.append)
+        self.open("print('ready\\nheld\\nfree\\nstop', flush=True); input()")
+        self.assertTrue(self.stopped.wait(5))
+        self.assertEqual(heard, [True, False])
+
     def test_closing_it_is_no_stop_but_a_crash_is(self):
         bar = self.open("""print("ready", flush=True)
 import sys; sys.stdin.read()""")
@@ -427,7 +469,7 @@ panel.main()""")
         fifo, out = folder / "in", folder / "out"
         os.mkfifo(fifo)
         session.run("/bin/sh", ["sh", "-c", f"cd {root}; exec {sys.executable} -B -m skytux.panel $DBUS_SESSION_BUS_ADDRESS "
-                                f"< {fifo} > {out}"], None)
+                                f"$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY < {fifo} > {out}"], None)
         pipe = open(fifo, "w", buffering=1)
         self.addCleanup(pipe.close)
 
@@ -480,11 +522,16 @@ panel.main()""")
             press(moved.x + moved.width / 2, moved.y + moved.height / 2)
         until(lambda: watching()[0].frame.width == 1440)
         time.sleep(0.6)
-        for x in (1300, 1350, 1440 - 6 - 8 - 17):
-            hands.move((x, 6 + 8 + 17), Job(5))
+        picture = (900 - 72) * 1.6
+        cross = (1440 + picture) / 2 + 6 - 26 - 18
+        for x in (cross - 60, cross - 30, cross - 81):
+            hands.move((x, 18), Job(5))
             time.sleep(0.15)
-        press(1440 - 6 - 8 - 17, 6 + 8 + 17)
+        press(cross - 81, 18)  # the switch
+        until(lambda: "held" in out.read_text())
+        press(cross, 18)
         until(lambda: not watching())
+        until(lambda: out.read_text().split() == ["ready", "held", "free"])  # closing it hands the work back
         self.assertNotIn("stop", out.read_text())  # the work goes on
         press(*button)
         until(watching)
@@ -610,8 +657,8 @@ class HiddenTests(unittest.TestCase):
         self.front = SimpleNamespace(raise_own=lambda job: self.trace.append("raise"))
 
         class Bar:
-            def __init__(bar, stopped, address):
-                self.stop = stopped
+            def __init__(bar, stopped, address, display, hold):
+                self.stop, self.hold = stopped, hold
 
             def close(bar):
                 self.trace.append("close")
@@ -641,6 +688,18 @@ class HiddenTests(unittest.TestCase):
         self.assertFalse(folder.exists() or desktop.usable)
         self.assertEqual(self.trace, ["close"])
         self.assertLessEqual(len(os.listdir("/proc/self/fd")), before)
+
+    def test_a_call_ends_when_the_user_takes_part_and_the_next_one_waits(self):
+        desktop = hidden.Hidden(self.front, None, None)
+        self.addCleanup(desktop.close)
+        desktop.job = Job(20)
+        self.hold(True)
+        self.assertTrue(desktop.job.cancelled.is_set() and desktop.touched)
+        with self.assertRaises(Stop):
+            desktop.wait(Job(0.3))
+        threading.Timer(0.2, self.hold, (False,)).start()
+        desktop.wait(Job(5))
+        self.assertTrue(desktop.touched)  # until the assistant has looked
 
     def test_the_bar_hears_that_the_work_is_done_after_the_programs_have_ended(self):
         desktop = hidden.Hidden(self.front, None, None)

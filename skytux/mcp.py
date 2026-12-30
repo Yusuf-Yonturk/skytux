@@ -174,6 +174,9 @@ _TAKEN = ("That is how the user stops you. act, open and screenshot do nothing u
 
 _ENDED = ("The user has stopped the background work and closed its desktop. open does nothing there until the user has "
           "written that you may go on and you pass go_on.")
+_HELD = ("The user has taken over the background desktop with the switch in its window. The step may have partially "
+         "executed. A screenshot with background waits until they are done, and then shows what they have changed.")
+_TOUCHED = "The user has worked on the background desktop themselves. Take a new screenshot before going on."
 _NONE = "There is no background desktop. Call open with background to start one."
 
 _LISTEN = 1500  # seconds; Claude Code gives up on a call that has been silent for 30 minutes
@@ -412,10 +415,19 @@ class Server:
         pilot = self._hidden
         pilot.desktop.job = job
         try:
+            pilot.desktop.wait(job)
+            if pilot.desktop.touched:
+                pilot.desktop.touched = False
+                pilot.shots.clear()
+                pilot.forget()
+                if params["name"] == "act":
+                    raise Stop(_TOUCHED)
             return self._use(pilot, params, job)
         except Exception as error:
             if self._stopped:
                 raise Stop(_ENDED) from None
+            if pilot.desktop.touched:
+                raise Stop(_HELD) from None
             if isinstance(error, Taken):  # the user cannot reach this mouse
                 raise Stop(f"{error} The application moved it. Take a new screenshot before going on.") from None
             raise
@@ -431,6 +443,12 @@ class Server:
             raise Stop(_NONE)
         for path in files:
             apps.check_file(path)  # nothing is closed if one of them is not there yet
+        try:
+            self._hidden.desktop.wait(Job(100))
+        except Stop:
+            raise Stop(_HELD) from None
+        if self._stopped:
+            raise Stop(_ENDED)
         pilot, self._hidden = self._hidden, None
         told = pilot.desktop.close(files)
         if self._stopped:

@@ -8,7 +8,7 @@ from . import __version__
 
 # Short, because the assistant passes it on. Change it with every version that brings the user something new.
 _NEWS = (
-    "The assistant can work in the background on a hidden desktop while the user goes on, and the user can watch it there (KDE Plasma only). "
+    "The assistant can work in the background on a hidden desktop while the user goes on, and the user can watch it there and take part (KDE Plasma only). "
     "Moving the mouse stops the work on the screen until the user says to go on. "
     "The user can write requests in a box at the top of the screen. "
     "There is a window with settings."

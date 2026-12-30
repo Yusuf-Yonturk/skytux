@@ -365,6 +365,10 @@ class Hands:
     def axis(self, axis, steps, job):
         self._send(job, 3, uints(axis) + fixed(steps))
 
+    def press(self, code, state, job):
+        """A key by its number on the keyboard, so that this desktop's own layout and modifiers count."""
+        self._send(job, 10, uints(code, state))
+
     def key(self, keysym, state, job):
         self._send(job, 12, uints(keysym, state))
 
@@ -437,9 +441,11 @@ class Hidden(Desktop):
         self._stopped = stopped
         self.stopped = False  # whether the user has ended it
         self.job = None  # the call that is running
+        self.held = False  # whether the user is working there themselves
+        self.touched = False  # whether they have done so since the assistant last looked
         self._session = Session(Job(20))
         try:
-            self._panel = Panel(self._stop, self._session.address)
+            self._panel = Panel(self._stop, self._session.address, self._session.display, self._hold)
             shown = Shell(self._session, self._panel, shell)
             super().__init__(shell=shown, portal=Hands(self._session), camera=Pictures(shown.bus))
         except BaseException:
@@ -457,6 +463,20 @@ class Hidden(Desktop):
         if hasattr(self, "_shell"):  # it may still be starting
             self._shell.disconnect()
         self._session.close()
+
+    def _hold(self, on):
+        """The user has turned the switch in the window. This comes from another thread too."""
+        if on:
+            self.touched = self.held = True
+            if self.job is not None:
+                self.job.cancelled.set()
+        else:
+            self.held = False
+
+    def wait(self, job):
+        """Until the user has turned it off again."""
+        while self.held:
+            job.sleep(0.1)
 
     def raise_own(self, job):
         self._front.raise_own(job)  # questions come up where the user is

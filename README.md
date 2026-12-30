@@ -73,8 +73,12 @@ Claude Code moves a wait of more than two minutes to the background, so you can 
 Only on KDE Plasma. Tell the assistant to do something in the background, and it works on a second desktop that is on no
 monitor and has a mouse and keyboard of its own. You go on with your own work. A small blue bar at the top of your screen
 says what it is doing there, and its Stop button ends the work at once. Its Watch button opens a window that shows that
-desktop live, in a thin pane of glass. You can only watch there: nothing you press reaches the work. Drag the picture to move the
+desktop live, in a thin pane of glass. At first you only watch: nothing you press reaches the work. Drag the picture to move the
 window, and double-click it to enlarge it. It closes when the work is done.
+
+To take part, turn on the switch at the top of that window. Your mouse and keyboard then work on the hidden desktop, and the
+assistant waits until you turn it off or close the window. After that it has to look at the screen again before it goes on. While
+the switch is on, move the window by its penguin.
 
 When the work is done, the bar says so and asks whether to open the files that came out of it. The question stays until you
 answer it. The first time, you can untick "Ask every time" there. Files then open without a question, and the bar only tells
