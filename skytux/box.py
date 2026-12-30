@@ -25,6 +25,11 @@ window { background: transparent; }
 .skytux button { color: #ffb066; background: transparent; border: none; box-shadow: none; text-shadow: none;
                  min-height: 28px; min-width: 28px; padding: 0; border-radius: 14px; }
 .skytux button.word { background: rgba(255, 122, 0, 0.18); padding: 0 12px; }
+.skytux button.main { background: #ff7a00; padding: 0 18px; }
+.skytux button.main:hover { background: #ffb066; }
+.skytux check { background: transparent; border: 1px solid rgba(255, 255, 255, 0.5); border-radius: 4px; box-shadow: none;
+                min-width: 16px; min-height: 16px; }
+.skytux check:checked { background: #ff7a00; border-color: #ff7a00; color: #ffffff; }
 .skytux label.hint { color: rgba(255, 255, 255, 0.65); font-size: 12px; padding: 0 8px 6px 8px; }
 .skytux button:hover { background: rgba(255, 122, 0, 0.25); }
 """

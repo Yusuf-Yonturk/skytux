@@ -75,8 +75,8 @@ monitor and has a mouse and keyboard of its own. You go on with your own work. A
 says what it is doing there, and its Stop button ends the work at once.
 
 When the work is done, the bar says so and asks whether to open the files that came out of it. The question stays until you
-answer it. With "Always open" they open without a question from then on, and the bar only tells you. If your screen was
-locked, it waits until you are back. You can change that in the settings.
+answer it. Untick "Ask every time" there, and they open without a question from then on, and the bar only tells you. If
+your screen was locked, it waits until you are back. You can change that in the settings, which the gear opens.
 
 - It is for files and documents. Browsers, web applications, Flatpaks and Snaps do not work there yet. Neither does an
   application that you have running yourself, unless it belongs to KDE or GNOME, because it could open on your screen.

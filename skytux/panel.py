@@ -17,13 +17,15 @@ from .model import Stop, plain
 
 _WORDS = {
     "en": {"title": "SkyTux in the background", "stop": "Stop", "start": "Working in the background",
-           "done": "The work in the background is done", "open": "Open", "always": "Always open", "settings": "Settings",
-           "opened": "Opened", "close": "Close", "failed": "Could not be opened",
-           "hint": "With \"Always open\" you are not asked again. You can change that in the settings."},
+           "done": "The work in the background is done", "ask": "The work is done. Shall I open it?", "open": "OK",
+           "each": "Ask every time", "settings": "Settings", "opened": "Opened", "close": "Close",
+           "failed": "Could not be opened",
+           "hint": "From now on I will open such files without asking. You can change that with the gear."},
     "tr": {"title": "SkyTux arka planda", "stop": "Durdur", "start": "Arka planda çalışıyor",
-           "done": "Arka plandaki iş bitti", "open": "Aç", "always": "Her zaman aç", "settings": "Ayarlar",
-           "opened": "Açıldı", "close": "Kapat", "failed": "Açılamadı",
-           "hint": "\"Her zaman aç\" dersen bir daha sorulmaz. Bunu ayarlardan değiştirebilirsin."},
+           "done": "Arka plandaki iş bitti", "ask": "Arka plandaki iş bitti. Açayım mı?", "open": "Tamam",
+           "each": "Her seferinde sor", "settings": "Ayarlar", "opened": "Açıldı", "close": "Kapat",
+           "failed": "Açılamadı",
+           "hint": "Bundan sonra sormadan açacağım. Bunu dişliden değiştirebilirsin."},
 }
 _NEWS = 10  # seconds for which the bar stays when there is nothing to answer
 
@@ -235,25 +237,30 @@ def main():
         close = Gtk.Button(label="\u2715", tooltip_text=own["close"], can_focus=False)
         close.connect("clicked", stopped)
         row.pack_end(close, False, False, 0)
+        gear = Gtk.Button(tooltip_text=own["settings"], can_focus=False)
+        gear.add(Gtk.Image.new_from_icon_name("emblem-system-symbolic", Gtk.IconSize.MENU))
+        gear.connect("clicked", lambda _: settings.show())
+        row.pack_end(gear, False, False, 0)
         write("", own["done"])
         home = os.path.expanduser("~")
         names = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.MIDDLE, max_width_chars=1, no_show_all=not files)
-        hint = Gtk.Label(label=own["hint"], xalign=0, wrap=True, max_width_chars=50)
+        hint = Gtk.Label(label=own["hint"], xalign=0, wrap=True, max_width_chars=50, no_show_all=True)
         hint.get_style_context().add_class("hint")
-        buttons = Gtk.Box(spacing=6, margin_start=8, margin_bottom=6)
+        choice = Gtk.Box(margin_start=8, margin_end=4, margin_bottom=6)
+        each = Gtk.CheckButton(label=own["each"], active=True, can_focus=False)
+        each.connect("toggled", lambda _: hint.set_visible(not each.get_active()))
+        choice.pack_start(each, False, False, 0)
+        yes = Gtk.Button(label=own["open"], can_focus=False)
+        yes.get_style_context().add_class("word")
+        yes.get_style_context().add_class("main")
+        choice.pack_end(yes, False, False, 0)
 
         def name(paths, before=""):
             names.set_text(before + "\n".join(plain("~" + path[len(home):] if path.startswith(home + "/") else path, 200)
                                              for path in paths))
 
-        def button(word, action):
-            made = Gtk.Button(label=own[word], can_focus=False)
-            made.get_style_context().add_class("word")
-            made.connect("clicked", lambda _: action())
-            buttons.pack_start(made, False, False, 0)
-
-        def answer(always):
-            if always:
+        def answer(_):
+            if not each.get_active():
                 try:
                     settings.set_opens(True)
                 except OSError:
@@ -262,28 +269,25 @@ def main():
             if not failed:
                 Gtk.main_quit()
                 return
-            buttons.hide()
+            choice.hide()
             hint.hide()
+            write("", own["done"])
             name(failed, own["failed"] + ":\n")
             settle()
 
+        yes.connect("clicked", answer)
         outside.add(names)
         name(files)
-        if files and settings.opens():
-            failed = show(files)
-            name(failed or files, own["failed" if failed else "opened"] + ":\n")
-            button("settings", lambda: (settings.show(), Gtk.main_quit()))
-            outside.add(buttons)
-            if not failed:
-                GLib.timeout_add_seconds(_NEWS, leave)
-        elif files:
-            button("open", lambda: answer(False))
-            button("always", lambda: answer(True))
-            button("settings", settings.show)
-            outside.add(buttons)
+        if files and not settings.opens():
+            write("", own["ask"])
+            outside.add(choice)
             outside.add(hint)
         else:
-            GLib.timeout_add_seconds(_NEWS, leave)
+            failed = show(files)
+            if files:
+                name(failed or files, own["failed" if failed else "opened"] + ":\n")
+            if not failed:
+                GLib.timeout_add_seconds(_NEWS, leave)
         outside.show_all()
         settle()
 
