@@ -29,13 +29,19 @@ _STATE_XML = f"""<node><interface name="{_NAME}"><method name="State">
 _ENGLISH = {
     "screen": "Screen", "look": "Looking", "ask": "Waiting for your permission", "open": "Opening", "click": "Clicking",
     "drag": "Dragging", "scroll": "Scrolling", "type": "Typing", "key": "Pressing keys", "wait": "Waiting",
-    "wait_stable": "Waiting",
+    "wait_stable": "Waiting", "think": "Thinking",
 }
 _TURKISH = {
     "screen": "Ekran", "look": "Bakıyor", "ask": "Senden izin bekliyor", "open": "Açıyor", "click": "Tıklıyor",
     "drag": "Sürüklüyor", "scroll": "Kaydırıyor", "type": "Yazıyor", "key": "Tuşlara basıyor", "wait": "Bekliyor",
-    "wait_stable": "Bekliyor",
+    "wait_stable": "Bekliyor", "think": "Düşünüyor",
 }
+
+
+def words():
+    """What the assistant does, in the user's language."""
+    language = next((os.environ[k] for k in ("LC_ALL", "LC_MESSAGES", "LANG") if os.environ.get(k)), "")
+    return _TURKISH if language.startswith("tr") else _ENGLISH
 
 _QML = """import QtQuick
 import QtQuick.Shapes
@@ -395,8 +401,7 @@ class Sign(Light):
         self._note = ""
         self._ring = 0, 0, 0
         self._served = False
-        language = next((os.environ[k] for k in ("LC_ALL", "LC_MESSAGES", "LANG") if os.environ.get(k)), "")
-        self._words = _TURKISH if language.startswith("tr") else _ENGLISH
+        self._words = words()
 
     def tell(self, doing, app=None, mouse=True, note="", point=None):
         """Say what the assistant does now, in which application, and whether it moves the mouse for that.

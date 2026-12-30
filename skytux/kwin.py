@@ -62,14 +62,20 @@ return true;
 """
 
 _PLACE = """
-const [pid, focus, last] = target;
+const [pid, focus, last, corner] = target;
 // An earlier box may still be fading out.
 const window = workspace.stackingOrder.filter(w => w.pid === pid && !w.popupWindow && !w.deleted).pop();
 // Before the box is there, this only finds out which window has the keyboard.
 if (!window) return [false, workspace.activeWindow ? String(workspace.activeWindow.internalId) : ""];
 const area = workspace.clientArea(KWin.MaximizeArea, workspace.activeScreen, workspace.currentDesktop);
 const size = window.frameGeometry;
-const x = Math.round(area.x + (area.width - size.width) / 2), y = area.y + 12;
+const x = Math.round(corner ? area.x + area.width - size.width - 12 : area.x + (area.width - size.width) / 2);
+let y = area.y + 12;
+// Several sessions may each have a bar in the corner. This one goes below them.
+if (corner) for (const other of workspace.stackingOrder.filter(w => w !== window && w.keepAbove && !w.deleted
+        && String(w.resourceClass) === "skytux" && Math.abs(w.frameGeometry.x + w.frameGeometry.width - x - size.width) < 3)
+        .map(w => w.frameGeometry).sort((a, b) => a.y - b.y))
+    if (other.y < y + size.height + 8 && other.y + other.height + 8 > y) y = other.y + other.height + 8;
 window.noBorder = true;
 window.keepAbove = true;
 window.onAllDesktops = true;
@@ -201,9 +207,9 @@ class KWin:
         if not self._run(job, _SHOW, window_id):
             raise Stop("The window is no longer available.")
 
-    def place(self, job, focus):
+    def place(self, job, focus, corner=False):
         """Put this program's own window at the top of the screen. Returns False until it is there."""
-        done, active = self._run(job, _PLACE, [os.getpid(), focus, self._active])
+        done, active = self._run(job, _PLACE, [os.getpid(), focus, self._active, corner])
         if active is not None:
             self._active = active
         return done

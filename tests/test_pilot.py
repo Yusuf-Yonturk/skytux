@@ -1584,7 +1584,7 @@ class MCPTests(unittest.TestCase):
         self.assertEqual(results[4]["error"]["code"], -32602)
         self.assertEqual(results[5]["error"]["code"], -32601)
         tools = {tool["name"]: tool for tool in results[6]["result"]["tools"]}
-        self.assertEqual(set(tools), {"windows", "open", "screenshot", "act", "listen", "updates"})
+        self.assertEqual(set(tools), {"windows", "open", "screenshot", "act", "listen", "finish", "settings", "updates"})
         for name, tool in tools.items():
             reads = name in ("windows", "screenshot")
             self.assertEqual(tool["annotations"], {"readOnlyHint": reads, "destructiveHint": not reads,
@@ -1697,6 +1697,8 @@ class MCPTests(unittest.TestCase):
         calls = banned | {"exec", "eval", "system", "popen", "__import__", "ScreenShot2"}
         # Hyprland takes requests on local sockets, and grim makes its pictures. Neither reaches the network.
         local = {"hyprland.py": {"socket", "subprocess"}, "wayland.py": {"socket"},
+                 "hidden.py": {"subprocess"}, "panel.py": {"subprocess"},  # the background desktop, and the bar that stops it
+                 "settings.py": {"subprocess"},  # a window of its own
                  "update.py": {"subprocess"}}  # git asks GitHub for the latest version, the only use of the network
         source = Path(__file__).resolve().parents[1] / "skytux"
         for path in source.rglob("*.py"):
@@ -1707,6 +1709,12 @@ class MCPTests(unittest.TestCase):
                     if (needed and isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
                             and isinstance(node.func.value, ast.Name) and node.func.value.id in needed):
                         first = ast.unparse(node.args[0])
+                        if path.name in ("hidden.py", "panel.py", "settings.py"):
+                            self.assertEqual(node.func.attr, "Popen")
+                            self.assertTrue(first in ("command",)
+                                            or first.startswith("[sys.executable, "), first)
+                            self.assertNotIn("shell", {keyword.arg for keyword in node.keywords})
+                            continue
                         self.assertIn((node.func.value.id, node.func.attr), {("socket", "socket"), ("subprocess", "run")})
                         self.assertTrue(first == "socket.AF_UNIX" or first.startswith(("['grim', ", "['git', ")), first)
                         self.assertNotIn("shell", {keyword.arg for keyword in node.keywords})
@@ -1720,6 +1728,8 @@ class MCPTests(unittest.TestCase):
                             self.assertNotIn(function.id, calls)
                         elif isinstance(function, ast.Attribute):
                             self.assertNotIn(function.attr, calls)
+                    elif path.name == "hidden.py":
+                        pass  # it has a KWin of its own, and test_hidden checks that these rights stay there
                     elif isinstance(node, ast.Constant) and isinstance(node.value, str):
                         self.assertNotIn("ScreenShot2", node.value)
                         self.assertNotIn("KWIN_SCREENSHOT_NO_PERMISSION_CHECKS", node.value)

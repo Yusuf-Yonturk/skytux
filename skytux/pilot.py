@@ -133,7 +133,7 @@ class Pilot:
             raise Stop("This application is off limits.")
         once = False
         if not policy.allows(window):
-            policy.allowed_apps |= self._consent.load()  # another session may have asked already
+            policy.renew(self._consent.load())  # another session may have asked already
         if not policy.allows(window):
             if time.monotonic() < policy.refused.get(app, 0):
                 raise Stop("The user has just refused this application.")
@@ -147,7 +147,7 @@ class Pilot:
             once = answer == "now"
             if not once:
                 name = EVERYTHING if answer == "all" else app
-                policy.allowed_apps.add(name.casefold())
+                policy.keep(name.casefold())
                 self._consent.remember(name)
             # The question has to fade out, and the hand that answered it has to let go of the mouse.
             job.sleep(0.5)
@@ -277,6 +277,8 @@ class Pilot:
 
     def _pointed(self, scene):
         """The window in which the user, and not the last action, has put the mouse."""
+        if getattr(self.desktop, "alone", False):
+            return None
         if self._left is not None and math.dist(scene.pointer, self._left) <= 3:
             return None
         return scene.at(scene.pointer)

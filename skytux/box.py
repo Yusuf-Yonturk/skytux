@@ -24,6 +24,8 @@ window { background: transparent; }
 .skytux entry selection { background: #ff7a00; color: #181a20; }
 .skytux button { color: #ffb066; background: transparent; border: none; box-shadow: none; text-shadow: none;
                  min-height: 28px; min-width: 28px; padding: 0; border-radius: 14px; }
+.skytux button.word { background: rgba(255, 122, 0, 0.18); padding: 0 12px; }
+.skytux label.hint { color: rgba(255, 255, 255, 0.65); font-size: 12px; padding: 0 8px 6px 8px; }
 .skytux button:hover { background: rgba(255, 122, 0, 0.25); }
 """
 # The penguin of the pill.
@@ -40,7 +42,7 @@ _PAUSE = 120  # seconds after which a text that nobody goes on with no longer ke
 _draft = ""  # such a text. The next box has it again. It is never written anywhere.
 
 
-def _penguin(Gtk, GdkPixbuf, GLib):
+def penguin(Gtk, GdkPixbuf, GLib):
     try:
         loader = GdkPixbuf.PixbufLoader.new_with_type("svg")
         loader.write(_PENGUIN)
@@ -48,6 +50,42 @@ def _penguin(Gtk, GdkPixbuf, GLib):
         return Gtk.Image.new_from_pixbuf(loader.get_pixbuf())
     except GLib.Error:
         return Gtk.Label(label="SkyTux")  # no SVG support installed
+
+
+def frame(window, width):
+    """Make this undecorated window a dark pill. Returns the box for what is in it, and a function that undoes the style."""
+    from gi.repository import Gdk, Gtk
+
+    window.set_keep_above(True)
+    window.set_skip_taskbar_hint(True)
+    window.set_type_hint(Gdk.WindowTypeHint.UTILITY)
+    screen = window.get_screen()
+    if screen.get_rgba_visual() is not None:
+        window.set_visual(screen.get_rgba_visual())
+    style = Gtk.CssProvider()
+    style.load_from_data(_CSS)
+    Gtk.StyleContext.add_provider_for_screen(screen, style, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+    outside = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+    outside.get_style_context().add_class("skytux")
+    outside.set_size_request(width, -1)
+    # The desktop opens every window in the middle, and only then can it be moved. The user does not see that.
+    outside.set_opacity(0)
+    window.set_titlebar(Gtk.Fixed())  # or KWin would put its own title bar on it for that moment
+    window.add(outside)
+    return outside, lambda: Gtk.StyleContext.remove_provider_for_screen(screen, style)
+
+
+def reveal(outside):
+    """Fade in what frame has made, once it is in its place."""
+    from gi.repository import GLib
+
+    def step():
+        outside.set_opacity(min(1, outside.get_opacity() + 0.12))
+        return outside.get_opacity() < 1
+
+    if not outside.get_opacity():
+        step()
+        GLib.timeout_add(16, step)
 
 
 def ask(job, say, seconds, place, waiting=lambda: True, busy=lambda: False):
@@ -69,24 +107,12 @@ def ask(job, say, seconds, place, waiting=lambda: True, busy=lambda: False):
     language = next((os.environ[k] for k in ("LC_ALL", "LC_MESSAGES", "LANG") if os.environ.get(k)), "")
     words = _TURKISH if language.startswith("tr") else _ENGLISH
     window = Gtk.Window(title=words["title"], decorated=False, resizable=False)
-    window.set_keep_above(True)
-    window.set_skip_taskbar_hint(True)
-    window.set_type_hint(Gdk.WindowTypeHint.UTILITY)
-    screen = window.get_screen()
-    if screen.get_rgba_visual() is not None:
-        window.set_visual(screen.get_rgba_visual())
-    style = Gtk.CssProvider()
-    style.load_from_data(_CSS)
-    Gtk.StyleContext.add_provider_for_screen(screen, style, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
-    outside = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-    outside.get_style_context().add_class("skytux")
-    outside.set_size_request(WIDTH, -1)
-    window.add(outside)
+    outside, undress = frame(window, WIDTH)
     if say := plain(say, 600).strip():
         outside.add(Gtk.Label(label=say, wrap=True, max_width_chars=60, xalign=0, selectable=False))
     row = Gtk.Box(spacing=4)
     outside.add(row)
-    row.pack_start(_penguin(Gtk, GdkPixbuf, GLib), False, False, 0)
+    row.pack_start(penguin(Gtk, GdkPixbuf, GLib), False, False, 0)
     entry = Gtk.Entry(placeholder_text=words["hint"], max_length=4000, has_frame=False)
     entry.set_text(_draft)
     row.pack_start(entry, True, True, 0)
@@ -125,7 +151,10 @@ def ask(job, say, seconds, place, waiting=lambda: True, busy=lambda: False):
                 draft, written = entry.get_text(), now
             if not placed:
                 # The desktop still moves it and gives it the keyboard for a moment after it has appeared.
-                placed = place() and now - start > 0.5 or now - start > 2
+                there = place()
+                placed = there and now - start > 0.5 or now - start > 2
+                if there or placed:
+                    reveal(outside)
             over = not waiting() or now - start > seconds
             # Whoever is writing gets to finish.
             if over and (not draft.strip() or now - written > _PAUSE):
@@ -135,6 +164,6 @@ def ask(job, say, seconds, place, waiting=lambda: True, busy=lambda: False):
         return answer[0]
     finally:
         window.destroy()
-        Gtk.StyleContext.remove_provider_for_screen(screen, style)
+        undress()
         while context.iteration(False):
             pass

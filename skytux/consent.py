@@ -19,9 +19,10 @@ _ENGLISH = {
     "risky": "Careful: {app} can run commands or change the system. What the assistant sees goes to its provider, "
              "and text on the screen may mislead it into doing damage. If the assistant itself runs in {app}, it "
              "could answer its own permission prompts.",
-    "all": "\"All applications\" also covers terminals and system settings, and you are not asked again. Password "
-           "managers stay off limits as far as they are recognized. Moving the mouse interrupts what the assistant is "
-           "doing.",
+    "all": "\"All applications\" also covers terminals and system settings, and you are not asked again until you change that in the settings of SkyTux. Password "
+           "managers stay off limits as far as they are recognized.",
+    "mouse": "Moving the mouse interrupts what the assistant is doing.",
+    "bar": "This is for its work in the background. The Stop button in the corner ends that; moving the mouse does not.",
     "look": "It wants to look at the window: {title}",
     "steps": "It wants to do these {count} steps in: {title}",
     "deny": "Deny",
@@ -37,9 +38,10 @@ _TURKISH = {
     "risky": "Dikkat: {app} komut çalıştırabilir ya da sistemi değiştirebilir. Asistanın gördükleri sağlayıcısına "
              "gider ve ekrandaki yazılar onu yanıltıp zarar verdirebilir. Asistanın kendisi {app} içinde "
              "çalışıyorsa kendi izin sorularını da yanıtlayabilir.",
-    "all": "\"Bütün uygulamalar\" terminalleri ve sistem ayarlarını da kapsar, bir daha sorulmaz. Parola "
-           "yöneticileri tanınabildikleri ölçüde yasak kalır. Fareyi oynatmak asistanın o an yaptığı işi "
-           "yarıda keser.",
+    "all": "\"Bütün uygulamalar\" terminalleri ve sistem ayarlarını da kapsar, SkyTux ayarlarından değiştirene kadar bir daha sorulmaz. Parola "
+           "yöneticileri tanınabildikleri ölçüde yasak kalır.",
+    "mouse": "Fareyi oynatmak asistanın o an yaptığı işi yarıda keser.",
+    "bar": "Bu izin arka planda yaptığı iş için. O işi köşedeki Durdur düğmesi bitirir, fareyi oynatmak bitirmez.",
     "look": "Şu pencereye bakmak istiyor: {title}",
     "steps": "Şu pencerede {count} adım yapmak istiyor: {title}",
     "deny": "Reddet",
@@ -61,17 +63,28 @@ def load():
     return {line.strip().casefold() for line in lines} - {""}
 
 
-def remember(app):
-    apps = load() | {app.casefold()}
-    path = _file()
+def write(path, text):
+    """Replace a file of the settings in one go."""
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     draft = path.with_suffix(".new")
-    draft.write_text("".join(f"{name}\n" for name in sorted(apps)), encoding="utf-8")
+    draft.write_text(text, encoding="utf-8")
     draft.chmod(0o600)
     draft.replace(path)
 
 
-def ask(job, window, tier, steps=None, raise_window=lambda: None):
+def _save(apps):
+    write(_file(), "".join(f"{name}\n" for name in sorted(apps)))
+
+
+def remember(app):
+    _save(load() | {app.casefold()})
+
+
+def forget(app):
+    _save(load() - {app.casefold()})
+
+
+def ask(job, window, tier, steps=None, raise_window=lambda: None, behind=False):
     """Show the risks and return the user's choice: "now", "app", "all", or None for a refusal.
 
     No answer within 60 seconds is a refusal.
@@ -109,7 +122,7 @@ def ask(job, window, tier, steps=None, raise_window=lambda: None):
     question = Gtk.Label(wrap=True, max_width_chars=60, xalign=0)
     question.set_markup(f"<b>{GLib.markup_escape_text(words['question'].format(app=app))}</b>")
     box.add(question)
-    for line in (words[tier].format(app=app), words["all"], action):
+    for line in (words[tier].format(app=app), words["all"] + " " + words["bar" if behind else "mouse"], action):
         box.add(Gtk.Label(label=line, wrap=True, max_width_chars=60, xalign=0))
     if steps is not None:
         text = Gtk.TextView(editable=False, monospace=True, wrap_mode=Gtk.WrapMode.WORD_CHAR)

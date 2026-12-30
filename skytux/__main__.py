@@ -17,8 +17,8 @@ def main():
     from .desktop import Desktop
 
     shortcuts = read_shortcuts() | read_gnome_shortcuts() | hyprland.read_shortcuts()
-    policy = Policy(consent.load().union(apps), shortcuts)
-    Server(Desktop, policy, sys.stdin, sys.stdout, Update()).run()
+    policy = Policy(apps, shortcuts)
+    Server(Desktop, policy, sys.stdin, sys.stdout, Update(), consent.load).run()
     return 0
 
 

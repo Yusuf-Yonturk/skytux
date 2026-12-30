@@ -6,6 +6,7 @@ import subprocess
 import threading
 from pathlib import Path
 
+from .consent import write
 from .model import Stop
 
 _SOURCE = "https://github.com/Yusuf-Yonturk/skytux.git"
@@ -25,24 +26,20 @@ def _file():
     return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "skytux" / "updates"
 
 
-def _mode():
+def mode():
     """"auto" or "ask" as the user chose, "0" if they turned the check off, None if they have not chosen yet."""
-    mode = os.environ.get("SKYTUX_UPDATES")
-    if mode is None:
+    chosen = os.environ.get("SKYTUX_UPDATES")
+    if chosen is None:
         try:
-            mode = _file().read_text(encoding="utf-8", errors="replace").strip()
+            chosen = _file().read_text(encoding="utf-8", errors="replace").strip()
         except OSError:
             return None
-    return mode if mode in ("0", *_MODES) else None
+    return chosen if chosen in ("0", *_MODES) else None
 
 
-def _remember(mode):
-    path = _file()
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    draft = path.with_suffix(".new")
-    draft.write_text(mode + "\n", encoding="utf-8")
-    draft.chmod(0o600)
-    draft.replace(path)
+def remember(mode):
+    write(_file(), mode + "\n")
+
 
 def _git(folder, *args, timeout=10):
     # Nothing here may open a password prompt, or read the requests that arrive on standard input.
@@ -100,9 +97,9 @@ class Update:
     def __init__(self):
         self._news = None
         self._folder = Path(__file__).resolve().parents[1]
-        mode = _mode()
-        if mode != "0":
-            threading.Thread(target=self._check, args=(mode,), daemon=True).start()
+        chosen = mode()
+        if chosen != "0":
+            threading.Thread(target=self._check, args=(chosen,), daemon=True).start()
 
     def _check(self, mode):
         news = check(self._folder, mode == "auto")
@@ -124,7 +121,7 @@ class Update:
             if "SKYTUX_UPDATES" in os.environ:
                 raise Stop("SKYTUX_UPDATES in the configuration of this server already decides this.")
             try:
-                _remember(choice)
+                remember(choice)
             except OSError:
                 raise Stop("Could not save the choice.") from None
         return (check(self._folder, choice != "ask") or _UNKNOWN) + _MODES.get(choice, "")

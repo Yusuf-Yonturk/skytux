@@ -148,11 +148,25 @@ class Desktop:
     def open(self, job, name):
         self._check(job)
         info = apps.find(name)
-        if isinstance(self._shell, Hyprland):
+        refuse = getattr(self._shell, "refuse", None)
+        if refuse is not None:
+            refuse(job, info)
+        self._start(job, info)
+        return apps.names(info)
+
+    def _start(self, job, info):
+        if hasattr(self._shell, "start"):
             self._shell.start(job, *apps.command(info))
         else:
             apps.start(self._shell.bus, job, info)
-        return apps.names(info)
+
+    def hide(self, stopped):
+        """Start a desktop next to this one that the user does not see. Calls stopped when they end it."""
+        if type(self._shell) is not KWin:
+            raise Stop("SkyTux can only work in the background on KDE Plasma.")
+        from .hidden import Hidden
+
+        return Hidden(self, self._shell, stopped)
 
     def connect(self, job):
         """Returns True if this was needed. The desktop may have asked the user then."""

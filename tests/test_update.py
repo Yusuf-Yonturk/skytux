@@ -167,7 +167,7 @@ class UpdateTests(unittest.TestCase):
 
     def test_the_configuration_of_the_server_decides_first(self):
         self.commit(self.source)
-        update._remember("auto")
+        update.remember("auto")
         self.assertEqual(self.start(SKYTUX_UPDATES="ask").take(), update._NEWER + " Automatic updates: off.")
         off = self.start(SKYTUX_UPDATES="0")
         self.assertIsNone(off.take())
@@ -176,7 +176,7 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(self.start(SKYTUX_UPDATES="auto").take(), update._INSTALLED)
 
     def test_a_damaged_choice_counts_as_none(self):
-        update._remember("auto")
+        update.remember("auto")
         update._file().write_bytes(b"\xff\n")
         self.assertEqual(self.start().take(), update._CURRENT + update._UNDECIDED)
 

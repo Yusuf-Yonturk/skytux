@@ -154,9 +154,20 @@ def _integer(value, low, high=None):
 class Policy:
     def __init__(self, allowed_apps, taken_shortcuts):
         self.allowed_apps = {app.casefold() for app in allowed_apps}
+        self._saved = set()  # those of them that the user has allowed for good
         self.taken_shortcuts = taken_shortcuts
         self.refused = {}  # application: until when it is not asked about again
         self.current = None  # the window the user allowed for the running call only
+
+    def renew(self, saved):
+        """Take over what the user has allowed for good by now, and drop what they have taken back."""
+        self.allowed_apps = self.allowed_apps - (self._saved - saved) | saved
+        self._saved = set(saved)
+
+    def keep(self, app):
+        """The user has just allowed this one for good."""
+        self.allowed_apps.add(app)
+        self._saved.add(app)
 
     def allows(self, window):
         if window is None or window.pid <= 0:

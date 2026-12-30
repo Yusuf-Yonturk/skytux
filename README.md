@@ -68,6 +68,28 @@ Press Esc in it, or its cross, to end this. The assistant cannot see the box or 
 
 Claude Code moves a wait of more than two minutes to the background, so you can go on using the chat meanwhile.
 
+## Let it work in the background
+
+Only on KDE Plasma. Tell the assistant to do something in the background, and it works on a second desktop that is on no
+monitor and has a mouse and keyboard of its own. You go on with your own work. A small bar in the corner of your screen
+says what it is doing there, and its Stop button ends the work at once.
+
+When the work is done, the bar says so and asks whether to open the files that came out of it. The question stays until you
+answer it. With "Always open" they open without a question from then on, and the bar only tells you. If your screen was
+locked, it waits until you are back. You can change that in the settings.
+
+- It is for files and documents. Browsers, web applications, Flatpaks and Snaps do not work there yet. Neither does an
+  application that you have running yourself, unless it belongs to KDE or GNOME, because it could open on your screen.
+- It needs `bubblewrap`, which many systems have already: `sudo pacman -S --needed bubblewrap`.
+- Applications that need X11 do not work there, for example those that run in Wine.
+- The hidden desktop takes about 200 MB of memory, and as much more as the applications on it need. All of that is free
+  again when the work ends.
+- You do not see what it does, and moving your mouse does not stop it. It still needs your permission for each
+  application, and asks on your screen.
+- Your files are the same in both places. Do not work on the same file at the same time.
+- Stop closes everything on that desktop. What was not saved is lost.
+- Locking your screen does not stop it.
+
 ## Which desktops
 
 This is an early version.
@@ -93,6 +115,8 @@ Your answers mean:
 | This time | This one call |
 | Always | This application from now on |
 | All applications | Every application from now on, including terminals and system settings |
+
+You can take back "Always" and "All applications" in the settings.
 
 Starting an installed application needs no permission. Looking at it or using it does.
 
@@ -168,8 +192,20 @@ can use the applications you allowed without any further question. To pick anoth
 `~/.local/state/skytux/portal-token`. To never store it, add `SKYTUX_REMEMBER=0` after the `PYTHONPATH` value in the
 command above.
 
-Allowed applications are in `~/.config/skytux/allowed`, one per line, with `*` for all of them. Delete a line to be
-asked again. Sessions that are already running keep their permissions until they end.
+### Settings
+
+Tell the assistant to open the SkyTux settings, or run this:
+
+```sh
+cd ~/skytux && python3 -B -m skytux.settings
+```
+
+There you choose whether finished background work opens without a question and whether new versions install by themselves,
+and you can remove applications from those the assistant may use without asking. Changes count at once, also for sessions
+that are already running. The assistant can open this window but not see it or click in it.
+
+The answers are in `~/.config/skytux`. Allowed applications are in the file `allowed`, one per line, with `*` for all of
+them.
 
 You can also allow applications in advance by adding their names, such as `brave-browser`, to the end of the
 `claude mcp add` command. The `windows` tool shows the exact names.
@@ -185,8 +221,8 @@ time it uses SkyTux. The first time it also asks whether SkyTux may install new 
   SkyTux controls your mouse and keyboard, so agree only if you trust this repository that much.
 - If you say no, the assistant asks you about each new version.
 
-A new version works once you start a new chat. To change your answer, tell the assistant, or delete
-`~/.config/skytux/updates` to be asked again. Without a connection, SkyTux says nothing. To turn the check off, add
+A new version works once you start a new chat. To change your answer, tell the assistant or use the
+settings. Without a connection, SkyTux says nothing. To turn the check off, add
 `SKYTUX_UPDATES=0` after the `PYTHONPATH` value in the command above.
 
 SkyTux only installs a version if your copy is on the `main` branch and you have not changed anything in it. You can
@@ -246,6 +282,10 @@ rm -r ~/.local/share/gnome-shell/extensions/skytux@yusuf-yonturk.github.io   # G
   your mouse on something in it, the assistant learns where, so you can say "click this".
 - `listen` opens the box at the top of the screen and returns what you write in it. With `say` it shows the assistant's
   last answer there.
+- `windows`, `open`, `screenshot` and `act` work on the hidden desktop when they are called with `background`. `finish`
+  closes it, tells you that the work is done and opens the files that came out of it or asks you first, but only documents,
+  pictures and the like.
+- `settings` opens the window with the settings on your screen.
 - `updates` carries out your answer about new versions of SkyTux.
 - `act` runs up to 30 steps (`click`, `drag`, `scroll`, `type`, `key`, `wait`, `wait_stable`) and returns a new picture.
   With `note` the assistant says what the steps are for, and the pill shows it.
@@ -259,6 +299,12 @@ rm -r ~/.local/share/gnome-shell/extensions/skytux@yusuf-yonturk.github.io   # G
 Input and video go through the XDG desktop portal (RemoteDesktop and ScreenCast). Frames are read from PipeWire. On KDE,
 window positions come from a short KWin script that is loaded over D-Bus. Another one draws the light, the pill and the
 wave while the assistant works, and unloads itself afterwards. On GNOME, they come from the extension.
+
+The hidden desktop is a KWin without a monitor, on a message bus of its own without any services. SkyTux asks that KWin
+directly for pictures and input. It can do so only because it started it, and gets no such rights on your own desktop.
+Everything there runs in a `bubblewrap` box, so Stop ends all of it, even commands that were sent to the background. The box
+hides your desktop's session bus and the files of the common browsers, but not your other files, and it is no protection
+against a program that means harm.
 
 Hyprland's portal does not offer mouse and keyboard, so SkyTux does not use it there. Window positions come from
 Hyprland's command socket, pictures from `grim`, and input goes through a virtual mouse and keyboard. While a launcher or
