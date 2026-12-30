@@ -6,10 +6,12 @@ own, so the programs in it know nothing of the user's desktop. They do share the
 
 import fcntl
 import json
+import mmap
 import os
 import re
 import shlex
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -313,6 +315,33 @@ class Shell(KWin):
         return False
 
 
+class Track:
+    """Where the assistant's mouse is and where it pressed last, for the window in which the user watches."""
+
+    _FORM = "=6d"
+
+    def __init__(self, folder, write=False):
+        file = os.open(os.path.join(folder, "mouse"), os.O_RDWR | os.O_CREAT | os.O_CLOEXEC if write else os.O_RDONLY | os.O_CLOEXEC,
+                       0o600)
+        try:
+            if write:
+                os.ftruncate(file, struct.calcsize(self._FORM))
+            self._memory = mmap.mmap(file, struct.calcsize(self._FORM), prot=mmap.PROT_READ | (mmap.PROT_WRITE if write else 0))
+        finally:
+            os.close(file)
+
+    def moved(self, x, y):
+        struct.pack_into("=3d", self._memory, 0, x, y, time.monotonic())
+
+    def pressed(self):
+        x, y, _ = struct.unpack_from("=3d", self._memory)
+        struct.pack_into("=3d", self._memory, 24, x, y, time.monotonic())
+
+    def read(self):
+        """x, y and when it was moved there, then the same for the last press. The time is 0 if there was none."""
+        return struct.unpack_from(self._FORM, self._memory)
+
+
 class Hands:
     """The mouse and keyboard of the hidden desktop. Has the methods of the portal."""
 
@@ -321,6 +350,7 @@ class Hands:
     def __init__(self, session):
         self._session = session
         self._wayland = None
+        self._track = Track(session.folder, write=True) if hasattr(session, "folder") else None
         self.monitor = Rect(0, 0, *_SIZE)
         self._ended = False
 
@@ -358,9 +388,13 @@ class Hands:
 
     def move(self, point, job):
         self._send(job, 9, fixed(point[0]) + fixed(point[1]))
+        if self._track is not None:
+            self._track.moved(*point)
 
     def button(self, button, state, job):
         self._send(job, 2, uints(button, state))
+        if state and self._track is not None:
+            self._track.pressed()
 
     def axis(self, axis, steps, job):
         self._send(job, 3, uints(axis) + fixed(steps))

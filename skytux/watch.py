@@ -7,9 +7,11 @@ its pictures from the hidden desktop itself, so it also goes on while the server
 """
 
 import os
+import queue
 import subprocess
 import sys
 import threading
+import time
 from functools import lru_cache
 from types import SimpleNamespace
 
@@ -25,14 +27,13 @@ _WORDS = {
 # and it throws a shadow on what is below.
 _CSS = b"""
 window.glass, window.glass decoration { background: transparent; border: none; box-shadow: none; margin: 0; }
-window.glass scrolledwindow, window.glass viewport, window.glass stack { background: transparent; border: none; }
-window.glass .pane { border-radius: 26px;
-    background-image: linear-gradient(165deg, rgb(96, 124, 172), rgb(48, 60, 86) 45%, rgb(40, 50, 74) 65%, rgb(80, 108, 158));
+/* Only the rim, because the picture is on a layer below this. */
+window.glass .pane { border-radius: 26px; background: transparent; border: 6px solid;
+    border-color: rgb(104, 130, 176) rgb(64, 80, 114) rgb(74, 98, 144) rgb(84, 106, 148);
     box-shadow: 0 2px 4px rgba(0, 0, 0, 0.45), 0 7px 15px rgba(0, 0, 0, 0.60); }
-/* Only where the desktop blurs what is behind it. Otherwise that would be hard to read. */
+/* Only where the desktop blurs what is behind it. */
 window.glass.frosted .pane {
-    background-image: linear-gradient(165deg, rgba(190, 215, 255, 0.42), rgba(120, 150, 205, 0.20) 45%, rgba(90, 120, 180, 0.20) 65%,
-                                      rgba(170, 200, 255, 0.38)); }
+    border-color: rgba(200, 220, 255, 0.42) rgba(130, 160, 215, 0.24) rgba(165, 195, 250, 0.34) rgba(150, 180, 235, 0.30); }
 window.glass .shine { border-radius: 26px; border: 1px solid rgba(255, 255, 255, 0.35);
     box-shadow: inset 0 2px 2px rgba(255, 255, 255, 0.60), inset 0 -2px 3px rgba(255, 255, 255, 0.22); }
 window.glass .tools { background: rgba(24, 28, 40, 0.94); border: 1px solid rgba(255, 255, 255, 0.28); border-radius: 18px;
@@ -54,19 +55,140 @@ _ROUND = 26  # as in the style above
 _RIM = 6  # so thin is the glass around the picture
 _AROUND = 30  # room for the shadow. It is part of the window, because KWin 6.8 puts the blur of others in the wrong place.
 _GRIP = 10  # so near to its edge the mouse changes its size
-_PAUSE = 120  # milliseconds between two pictures
-_QUICK = 30  # the same while the user takes part
+_PAUSE = 0.1  # seconds between two pictures
+_QUICK = 0.03  # the same while the user takes part
+_LIT = 1.5  # seconds for which the light stays after the assistant has moved the mouse
+_WAVE = 0.62  # seconds that a press spreads for
+_ORANGE = 255, 122, 0  # as on the user's own desktop
 _BUTTONS = {1: 272, 2: 274, 3: 273, 8: 275, 9: 276}  # GTK's numbers and those of the kernel
 
 
 @lru_cache(maxsize=2)
-def _rounded(width, height, radius):
-    """The shape of the picture: opaque, with round corners."""
+def _corner(radius):
+    """How much there is of each pixel in the corner at the top left."""
     from PIL import Image, ImageDraw
 
-    shape = Image.new("L", (width * 2, height * 2))
-    ImageDraw.Draw(shape).rounded_rectangle((0, 0, width * 2 - 1, height * 2 - 1), radius * 2, fill=255)
-    return shape.resize((width, height), Image.Resampling.BOX)
+    disc = Image.new("L", (radius * 8, radius * 8))
+    ImageDraw.Draw(disc).ellipse((0, 0, radius * 16, radius * 16), fill=255)
+    return disc.resize((radius, radius), Image.Resampling.BOX)
+
+
+@lru_cache(maxsize=1)
+def _lamp(radius=52):
+    """The light around the assistant's mouse."""
+    from PIL import Image
+
+    small = Image.new("L", (radius, radius))
+    small.putdata([round(150 * max(0, 1 - far) ** 1.6) for row in range(radius) for column in range(radius)
+                   for far in [((column - radius / 2 + 0.5) ** 2 + (row - radius / 2 + 0.5) ** 2) ** 0.5 / (radius / 2)]])
+    return small.resize((2 * radius, 2 * radius), Image.Resampling.BICUBIC)
+
+
+def _ring(part):
+    """The wave of a press, when this part of its time has passed."""
+    from PIL import Image, ImageDraw
+
+    radius = 6 + 44 * (1 - (1 - part) ** 3)
+    size = 104
+    ring = Image.new("L", (size * 2, size * 2))
+    ImageDraw.Draw(ring).ellipse([size + sign * radius * 2 for sign in (-1, -1, 1, 1)], fill=round(70 * (1 - part * part)),
+                                 outline=round(255 * (1 - part * part)), width=8)
+    return ring.resize((size, size), Image.Resampling.BOX)
+
+
+def _around(boxes):
+    """The smallest box that has all of these in it."""
+    left, top, right, bottom = zip(*boxes)
+    return min(left), min(top), max(right), max(bottom)
+
+
+def _within(box, size):
+    """The part of the box that is in a picture of this size, or None."""
+    left, top, right, bottom = max(0, box[0]), max(0, box[1]), min(size[0], box[2]), min(size[1], box[3])
+    return (left, top, right, bottom) if left < right and top < bottom else None
+
+
+class Painter:
+    """Makes what the layer shows: the last picture of the hidden desktop, with the light on the glass and on the mouse."""
+
+    def __init__(self, size):
+        from PIL import Image
+
+        self.size = size
+        self._plain = None  # the last picture as it came
+        self._lit = Image.new("RGBA", size)
+        self._done = Image.new("RGBA", size)  # the same with the marks, but still with sharp corners
+        self._marks = []  # where the light and the waves were drawn the last time
+        self._drawn = []  # and what they were
+        self._radius = 0
+
+    def take(self, picture, radius):
+        """A new picture. Returns the part that has changed, or None."""
+        from PIL import ImageChops
+
+        if self._plain is None or radius != self._radius:
+            changed = 0, 0, *self.size
+        else:
+            changed = ImageChops.difference(self._plain, picture).getbbox()
+        if changed:
+            light, amount = _light(*self.size)
+            part = picture.crop(changed)
+            part.paste(light.crop(changed), None, amount.crop(changed))
+            self._lit.paste(part.convert("RGBA"), changed)
+        self._plain, self._radius = picture, radius
+        return changed
+
+    def marks(self, track, now):
+        """The light and the wave that belong on the picture now: where, and how much of the color."""
+        x, y, moved, down_x, down_y, pressed = track
+        made = []
+        left = _LIT - (now - moved)
+        if left > 0:
+            lamp = _lamp()
+            made.append((x, y, lamp if left > 0.4 else lamp.point(lambda value: round(value * left / 0.4))))
+        if 0 <= now - pressed < _WAVE:
+            made.append((down_x, down_y, _ring((now - pressed) / _WAVE)))
+        return made
+
+    def paint(self, changed, marks):
+        """Draws the marks, and returns the part that is new, or None if nothing is."""
+        from PIL import Image
+
+        if not changed and marks == self._drawn:
+            return None
+        self._drawn = marks
+        boxes = []
+        for x, y, mask in marks:
+            left, top = round(x) - mask.width // 2, round(y) - mask.height // 2
+            boxes.append((left, top, left + mask.width, top + mask.height))
+        old, self._marks = self._marks, boxes
+        parts = [part for part in (_within(box, self.size) for box in (changed, *old, *boxes) if box) if part]
+        if not parts:
+            return None
+        for part in parts:
+            self._done.paste(self._lit.crop(part), part)
+        for (_, _, mask), box in zip(marks, boxes):
+            self._done.paste(Image.new("RGBA", mask.size, (*_ORANGE, 255)), box, mask)
+        return _around(parts)
+
+    def part(self, box):
+        """This part as bytes: blue, green, red and alpha, with the round corners cut out.
+
+        The color goes there too, because the desktop wants it multiplied by the alpha."""
+        from PIL import Image
+
+        made = self._done.crop(box)
+        width, height = self.size
+        radius, turn = self._radius, Image.Transpose
+        disc = _corner(radius)
+        for left, top, corner in ((0, 0, disc), (width - radius, 0, disc.transpose(turn.FLIP_LEFT_RIGHT)),
+                                  (0, height - radius, disc.transpose(turn.FLIP_TOP_BOTTOM)),
+                                  (width - radius, height - radius, disc.transpose(turn.ROTATE_180))):
+            if left < box[2] and top < box[3] and left + radius > box[0] and top + radius > box[1]:
+                mask = Image.new("L", made.size, 255)
+                mask.paste(corner, (left - box[0], top - box[1]))
+                made = Image.composite(made, Image.new("RGBA", made.size), mask)
+        return made.tobytes("raw", "BGRA")
 
 
 @lru_cache(maxsize=2)
@@ -120,21 +242,20 @@ def main():
     gi.require_version("Gdk", "3.0")
     gi.require_version("GdkPixbuf", "2.0")
     gi.require_version("Gtk", "3.0")
-    from PIL import Image
     from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk
 
     from . import box
-    from .frost import Frost
+    from .frost import Frost, Layer
     from .kwin import KWin
-    from .hidden import _SIZE, Hands, Pictures, _Bus
+    from .hidden import _SIZE, Hands, Pictures, Track, _Bus
 
     GLib.set_prgname("skytux")
     if len(sys.argv) != 3 or not Gtk.init_check(None)[0]:
         return 1
     try:
         bus = _Bus(sys.argv[1])
-        pictures = Pictures(bus)
-    except GLib.Error:
+        pictures, track = Pictures(bus), Track(os.path.dirname(os.path.dirname(sys.argv[2])))
+    except (GLib.Error, OSError):
         return 1  # the work has just ended
     words = _WORDS[settings.language()]
     width, height = _SIZE
@@ -156,10 +277,10 @@ def main():
     glass = Gtk.Box()
     glass.get_style_context().add_class("pane")
     layers.add(glass)
-    # Without the scrolling pane the window could not be made smaller than the picture in it.
-    pane = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.EXTERNAL, vscrollbar_policy=Gtk.PolicyType.EXTERNAL, margin=_RIM)
-    pane.set_size_request(260, 160)
-    glass.pack_start(pane, True, True, 0)
+    glass.set_size_request(260, 160)
+    wait = Gtk.Label(label=words["wait"])
+    wait.get_style_context().add_class("wait")
+    glass.pack_start(wait, True, True, 0)
     shine = Gtk.Box()
     shine.get_style_context().add_class("shine")
     # The penguin sits on the corner, in front of the glass.
@@ -192,53 +313,45 @@ def main():
     for layer in (shine, penguin, tools):
         layers.add_overlay(layer)
         layers.set_overlay_pass_through(layer, layer is not tools)
-    stack = Gtk.Stack()
-    pane.add(stack)
-    wait = Gtk.Label(label=words["wait"])
-    wait.get_style_context().add_class("wait")
-    stack.add(wait)
-    view = Gtk.Image()
-    stack.add(view)
-    wanted = threading.Event()
-    wanted.set()
     mine = threading.Event()  # set while the user takes part. Then their own mouse is enough.
-    pixels = [width]  # how many the picture has across on the monitor
+    painter = Painter(_SIZE)
+    layer = []  # once the window is there
+    across = [0]  # how wide the picture is in the window
+    seen = threading.Event()  # set when the last picture has been on the screen
+    asked = []
 
     def fit(*_):
         """Make the picture as large as the window allows, and lay the glass closely around it."""
         room = window.get_allocation()
         frame = 2 * (_AROUND + _RIM)
         size = max(1, int(min(room.width - frame, (room.height - frame) * width / height)))
-        across = (room.width - size) // 2 - _RIM
-        down = (room.height - round(size * height / width)) // 2 - _RIM
-        if view.get_pixel_size() != size:
-            view.set_pixel_size(size)  # as an icon it can have more pixels than that, and so stays sharp
-        pixels[0] = size * view.get_scale_factor()
-        for layer in (glass, shine):
-            for side, space in (("start", across), ("end", across), ("top", down), ("bottom", down)):
-                layer.set_property("margin-" + side, space)
+        left = (room.width - size) // 2 - _RIM
+        top = (room.height - round(size * height / width)) // 2 - _RIM
+        if asked == [(left, top, size)]:
+            return False
+        asked[:] = [(left, top, size)]
+        across[0] = size
+        for part in (glass, shine):
+            for side, space in (("start", left), ("end", left), ("top", top), ("bottom", top)):
+                part.set_property("margin-" + side, space)
         # Both stick out of the glass, so that they cover nothing of the picture.
-        for layer, side, further, up in ((penguin, "start", -16, 16), (tools, "end", _ROUND, _AROUND)):
-            layer.set_property("margin-" + side, max(0, across + further))
-            layer.set_property("margin-top", max(0, down - up))
-
-    def seen(*_):
-        GLib.timeout_add(_QUICK if switch.get_active() else _PAUSE, lambda: wanted.set())
+        for part, side, further, up in ((penguin, "start", -16, 16), (tools, "end", _ROUND, _AROUND)):
+            part.set_property("margin-" + side, max(0, left + further))
+            part.set_property("margin-top", max(0, top - up))
+        if layer:
+            layer[0].place(left + _RIM, top + _RIM, size, round(size * height / width), _ROUND - _RIM)
+            if frost:
+                frost[0].shape(left, top, size + 2 * _RIM, round(size * height / width) + 2 * _RIM, _ROUND, _RIM + 1)
         return False
 
-    def put(picture):
-        if picture is None:
-            Gtk.main_quit()
-            return False
-        if picture:
-            data, across, down = picture
-            view.set_from_gicon(GdkPixbuf.Pixbuf.new_from_bytes(
-                GLib.Bytes.new(data), GdkPixbuf.Colorspace.RGB, True, 8, across, down, across * 4), Gtk.IconSize.DIALOG)
-            if stack.get_visible_child() is not view:
-                stack.set_visible_child(view)
-                glaze()
-        # This comes with the next frame, and there is none while nobody can see the window. Then it takes no pictures.
-        view.add_tick_callback(seen)
+    def shown_once(*_):
+        seen.set()
+        return False
+
+    def next_frame():
+        """Tell the painter when the window is drawn again, which it is not while nobody can see it."""
+        penguin.add_tick_callback(shown_once)
+        penguin.queue_draw()
         return False
 
     def there():
@@ -248,65 +361,87 @@ def main():
         except GLib.Error as error:
             return ["org.kde.KWin"] if error.matches(Gio.io_error_quark(), Gio.IOErrorEnum.TIMED_OUT) else []
 
-    def take():
-        last = None
+    def work():
+        """Runs in a thread of its own, so that the window always answers the mouse."""
+        due, first, looked = 0, True, 0
         while True:
-            wanted.wait()
-            wanted.clear()
-            try:
-                picture = pictures.picture(Job(5), pointer=not mine.is_set())
-                seen = picture.tobytes(), pixels[0]
-                if seen == last:
-                    picture = ()
+            changed, now = None, time.monotonic()
+            if now >= due:
+                try:
+                    picture = pictures.picture(Job(5), pointer=not mine.is_set())
+                except Stop:
+                    if "org.kde.KWin" in there():
+                        time.sleep(0.5)
+                        continue  # it is only slow
+                    GLib.idle_add(Gtk.main_quit)
+                    return
+                changed = painter.take(picture, max(1, round((_ROUND - _RIM) * width / max(1, across[0]))))
+                due = now + (_QUICK if mine.is_set() else _PAUSE)
+            marks = [] if mine.is_set() else painter.marks(track.read(), time.monotonic())
+            if new := painter.paint(changed, marks):
+                layer[0].show(painter.part, new)
+                if first:
+                    first = False
+                    GLib.idle_add(wait.hide)
+                if time.monotonic() - looked < 0.5:
+                    seen.set()  # not each time, because GTK then draws the window again
                 else:
-                    last, size = seen, (pixels[0], round(pixels[0] * height / width))
-                    # GTK would do this too, but takes much longer, and the window would not answer meanwhile.
-                    picture = picture.resize(size, Image.Resampling.BILINEAR)
-                    light, amount = _light(*size)
-                    picture.paste(light, None, amount)
-                    picture.putalpha(_rounded(*size, (_ROUND - _RIM) * size[0] // max(1, view.get_pixel_size())))
-                    picture = picture.tobytes(), *size
-            except Stop:
-                if "org.kde.KWin" in there():
-                    wanted.wait(0.5)
-                    wanted.set()  # it is only slow
-                    continue
-                picture = None
-            GLib.idle_add(put, picture)
+                    seen.clear()
+                    GLib.idle_add(next_frame)
+                    looked = time.monotonic()
+                while not seen.wait(2):  # nobody can see the window
+                    if "org.kde.KWin" not in there():
+                        GLib.idle_add(Gtk.main_quit)
+                        return
+            left = due - time.monotonic()
+            if left > 0:
+                time.sleep(min(left, 0.016 if marks else 0.03))
 
     frost = []
 
-    def glaze(*_):
-        """Tell the desktop where the glass is."""
-        room, place = glass.get_allocation(), glass.translate_coordinates(window, 0, 0)
-        if frost and place:
-            frost[0].shape(*place, room.width, room.height, _ROUND, _RIM + 1)
-            GLib.timeout_add(100, solid)  # after GTK has said its own
-        return False
-
-    def solid():
-        place, size = glass.translate_coordinates(window, 0, 0), view.get_pixel_size()
-        if stack.get_visible_child() is view and place and size > 4 * _ROUND:
-            frost[0].solid(place[0] + _RIM + 1, place[1] + _RIM + 1, size - 2, round(size * height / width) - 2, _ROUND)
-        return False
-
     def shown(*_):
         try:
-            frost.append(Frost(window.get_window()))
+            layer.append(Layer(window.get_window(), *_SIZE))
         except Stop:
+            Gtk.main_quit()
             return
-        window.get_style_context().add_class("frosted")
-        glaze()
+        try:
+            frost.append(Frost(window.get_window()))
+            window.get_style_context().add_class("frosted")
+        except Stop:
+            pass  # then the rim is not see-through
+        asked.clear()
+        fit()
+        threading.Thread(target=work, daemon=True).start()
 
     hands = Hands(SimpleNamespace(display=sys.argv[2], running=True, close=lambda: None))
+    cursor = []  # the shape of the user's mouse
     held = {}  # the keys and buttons that the user has down on that desktop, with what lets go of them
 
+    orders = queue.SimpleQueue()
+
     def do(action, *arguments):
-        try:
-            hands.connect(Job(2))
-            action(*arguments, Job(2))
-        except Stop:
-            pass  # that desktop has ended, and the next picture finds out
+        orders.put((action, arguments))
+
+    def obey():
+        """Runs in a thread too. The hidden desktop may be slow to answer, and the user's mouse must not wait for it."""
+        action, arguments = orders.get()
+        while True:
+            following = None
+            if action == hands.move:
+                try:
+                    following = orders.get_nowait()
+                except queue.Empty:
+                    pass
+                if following and following[0] == hands.move:
+                    action, arguments = following  # only where it is now matters
+                    continue
+            try:
+                hands.connect(Job(2))
+                action(*arguments, Job(2))
+            except Stop:
+                pass  # that desktop has ended, and the next picture finds out
+            action, arguments = following or orders.get()
 
     def let_go(*_):
         for name in list(held):
@@ -336,7 +471,7 @@ def main():
     def aim(event):
         """Take the hidden mouse to where the user's is. Returns False if that is not in the picture."""
         x, y = where(event, glass)
-        scale = width / view.get_pixel_size()
+        scale = width / across[0]
         x, y = (x - _RIM) * scale, (y - _RIM) * scale
         inside = 0 <= x < width and 0 <= y < height
         if inside or held:  # a drag may leave the picture
@@ -425,7 +560,9 @@ def main():
     def move(_, event):
         name = edge(event)
         short = "".join(part[0] for part in name.split("_")).lower() + "-resize" if name else "default"
-        window.get_window().set_cursor(Gdk.Cursor.new_from_name(window.get_display(), short))
+        if cursor != [short]:
+            cursor[:] = [short]
+            window.get_window().set_cursor(Gdk.Cursor.new_from_name(window.get_display(), short))
         tools.set_reveal_child(True)
         if mine.is_set() and not on_tools(event):
             aim(event)
@@ -439,7 +576,7 @@ def main():
     masks = Gdk.EventMask
     window.add_events(masks.BUTTON_PRESS_MASK | masks.BUTTON_RELEASE_MASK | masks.POINTER_MOTION_MASK | masks.LEAVE_NOTIFY_MASK
                       | masks.SCROLL_MASK | masks.SMOOTH_SCROLL_MASK | masks.KEY_PRESS_MASK | masks.KEY_RELEASE_MASK)
-    pane.connect("scroll-event", turn)  # before it tries to scroll the picture
+    window.connect("scroll-event", turn)
     window.connect("button-release-event", release)
     window.connect("key-press-event", key)
     window.connect("key-release-event", key)
@@ -449,11 +586,10 @@ def main():
     window.connect("motion-notify-event", move)
     window.connect("leave-notify-event", leave)
     window.connect("map", shown)
-    window.connect_after("size-allocate", glaze)
     window.connect("size-allocate", lambda *_: GLib.idle_add(fit))
     window.connect("destroy", Gtk.main_quit)
+    threading.Thread(target=obey, daemon=True).start()
     window.show_all()
-    threading.Thread(target=take, daemon=True).start()
     Gtk.main()
     return 0
 
