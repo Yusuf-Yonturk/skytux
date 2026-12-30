@@ -465,6 +465,29 @@ panel.main()""")
             views.append(pictures.picture(Job(5)).crop((int(frame.x) + 8, int(frame.y) + 60, int(frame.x + frame.width) - 8,
                                                         int(frame.y + frame.height) - 14)).tobytes())
         self.assertNotEqual(*views)
+        # The picture moves the window, a double click enlarges it, and the cross is there while the mouse is over it.
+        middle = frame.x + frame.width / 2, frame.y + frame.height / 2
+        hands.move(middle, Job(5))
+        hands.button(272, 1, Job(5))
+        for step in range(1, 6):
+            hands.move((middle[0] + 10 * step, middle[1] + 8 * step), Job(5))
+            time.sleep(0.03)
+        hands.button(272, 0, Job(5))
+        moved = until(lambda: next((window.frame for window in watching() if window.frame.x > frame.x + 20), None))
+        self.assertEqual((moved.width, moved.height), (frame.width, frame.height))
+        time.sleep(0.6)  # or the next click would count together with this one
+        for _ in range(2):
+            press(moved.x + moved.width / 2, moved.y + moved.height / 2)
+        until(lambda: watching()[0].frame.width == 1440)
+        time.sleep(0.6)
+        for x in (1300, 1350, 1440 - 6 - 8 - 17):
+            hands.move((x, 6 + 8 + 17), Job(5))
+            time.sleep(0.15)
+        press(1440 - 6 - 8 - 17, 6 + 8 + 17)
+        until(lambda: not watching())
+        self.assertNotIn("stop", out.read_text())  # the work goes on
+        press(*button)
+        until(watching)
         pipe.write(json.dumps({"done": []}) + "\n")
         until(lambda: not watching())
 

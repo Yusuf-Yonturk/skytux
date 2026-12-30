@@ -67,6 +67,13 @@ class Wayland:
             self._callbacks[self._last] = callback
         return self._last
 
+    def name(self, interface):
+        """The number under which the desktop offers this."""
+        try:
+            return self._globals[interface][0][0]
+        except KeyError:
+            raise Stop(f"The desktop does not offer {interface}.") from None
+
     def bind(self, interface, version, callback=None, index=0):
         try:
             name, offered = self._globals[interface][index]

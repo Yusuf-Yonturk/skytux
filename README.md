@@ -73,7 +73,8 @@ Claude Code moves a wait of more than two minutes to the background, so you can 
 Only on KDE Plasma. Tell the assistant to do something in the background, and it works on a second desktop that is on no
 monitor and has a mouse and keyboard of its own. You go on with your own work. A small blue bar at the top of your screen
 says what it is doing there, and its Stop button ends the work at once. Its Watch button opens a window that shows that
-desktop live. You can only watch there: clicks and keys in that window do nothing. It closes when the work is done.
+desktop live, in a thin pane of glass. You can only watch there: nothing you press reaches the work. Drag the picture to move the
+window, and double-click it to enlarge it. It closes when the work is done.
 
 When the work is done, the bar says so and asks whether to open the files that came out of it. The question stays until you
 answer it. The first time, you can untick "Ask every time" there. Files then open without a question, and the bar only tells
@@ -252,6 +253,7 @@ ln -s ~/skytux/gnome-extension ~/.local/share/gnome-shell/extensions/skytux@yusu
 ```sh
 claude mcp remove --scope user skytux
 rm -r ~/skytux ~/.config/skytux ~/.local/state/skytux
+rm -f ~/.local/share/applications/skytux.{desktop,svg}
 rm -r ~/.local/share/gnome-shell/extensions/skytux@yusuf-yonturk.github.io   # GNOME only
 ```
 

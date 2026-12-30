@@ -5,6 +5,7 @@ it was typed by the user.
 """
 
 import os
+import sys
 import time
 
 from .model import Stop, plain
@@ -34,7 +35,7 @@ window { background: transparent; }
 .skytux button:hover { background: rgba(255, 122, 0, 0.25); }
 """
 # The penguin of the pill.
-_PENGUIN = b"""<svg xmlns="http://www.w3.org/2000/svg" width="28" height="28">
+_PENGUIN = b"""<svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="0 0 28 28">
 <circle cx="14" cy="14" r="14" fill="#ff7a00"/><rect x="4" y="3" width="20" height="22" rx="10" fill="#14161b"/>
 <g fill="white"><rect x="6" y="8" width="9" height="11" rx="4.5"/><rect x="13" y="8" width="9" height="11" rx="4.5"/>
 <rect x="8" y="13" width="12" height="10" rx="5"/></g>
@@ -52,14 +53,39 @@ def _blue(data):
     return (data.replace(b"255, 122, 0", b"47, 140, 255").replace(b"#ff7a00", b"#2f8cff").replace(b"#ffb066", b"#8cc4ff"))
 
 
-def penguin(Gtk, GdkPixbuf, GLib, blue=False):
+def penguin(Gtk, GdkPixbuf, GLib, blue=False, size=28):
     try:
         loader = GdkPixbuf.PixbufLoader.new_with_type("svg")
+        loader.set_size(size, size)
         loader.write(_blue(_PENGUIN) if blue else _PENGUIN)
         loader.close()
         return Gtk.Image.new_from_pixbuf(loader.get_pixbuf())
     except GLib.Error:
         return Gtk.Label(label="SkyTux")  # no SVG support installed
+
+
+def register():
+    """Give the windows of SkyTux its penguin, which a Wayland desktop only takes from a desktop file."""
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    folder = os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "applications")
+    icon = os.path.join(folder, "skytux.svg")
+    entry = ("[Desktop Entry]\nType=Application\nName=SkyTux\nNoDisplay=true\nStartupWMClass=skytux\n"
+             f'Icon={icon}\nExec=env "PYTHONPATH={root}" "{sys.executable}" -P -B -m skytux.settings\n')
+    try:
+        os.makedirs(folder, exist_ok=True)
+        # The icon first, because the desktop looks for it as soon as the other file is there.
+        for path, data in ((icon, _PENGUIN), (os.path.join(folder, "skytux.desktop"), entry.encode())):
+            try:
+                with open(path, "rb") as file:
+                    if file.read() == data:
+                        continue
+            except FileNotFoundError:
+                pass
+            with open(f"{path}.{os.getpid()}", "wb") as file:
+                file.write(data)
+            os.replace(file.name, path)
+    except OSError:
+        pass  # then the desktop shows an icon of its own
 
 
 def frame(window, width, blue=False):

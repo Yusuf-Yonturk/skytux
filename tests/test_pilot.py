@@ -1699,6 +1699,7 @@ class MCPTests(unittest.TestCase):
         local = {"hyprland.py": {"socket", "subprocess"}, "wayland.py": {"socket"},
                  "hidden.py": {"subprocess"}, "panel.py": {"subprocess"},  # the background desktop, and the bar that stops it
                  "settings.py": {"subprocess"}, "watch.py": {"subprocess"},  # windows of their own
+                 "frost.py": {"ctypes"},  # GTK has no call for the blur behind a window
                  "update.py": {"subprocess"}}  # git asks GitHub for the latest version, the only use of the network
         source = Path(__file__).resolve().parents[1] / "skytux"
         for path in source.rglob("*.py"):
@@ -1709,6 +1710,11 @@ class MCPTests(unittest.TestCase):
                     if (needed and isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
                             and isinstance(node.func.value, ast.Name) and node.func.value.id in needed):
                         first = ast.unparse(node.args[0])
+                        if path.name == "frost.py":
+                            self.assertIn(node.func.attr, {"CDLL", "pointer", "POINTER", "byref", "c_uint32", "c_char_p", "c_void_p"})
+                            if node.func.attr == "CDLL":
+                                self.assertIn(first, ("'libgdk-3.so.0'", "'libwayland-client.so.0'"))
+                            continue
                         if path.name in ("hidden.py", "panel.py", "settings.py", "watch.py"):
                             self.assertEqual(node.func.attr, "Popen")
                             self.assertTrue(first in ("command",)

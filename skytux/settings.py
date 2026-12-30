@@ -167,12 +167,13 @@ def main():
     gi.require_version("Gtk", "3.0")
     from gi.repository import GLib, Gtk
 
-    from . import session
+    from . import box, session
 
     session.join()
     GLib.set_prgname("skytux")
     if not Gtk.init_check(None)[0]:
         return 1
+    box.register()
     window = build()
     window.connect("destroy", Gtk.main_quit)
     window.show_all()
