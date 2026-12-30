@@ -10,6 +10,7 @@ import os
 import subprocess
 import sys
 import threading
+from functools import lru_cache
 from types import SimpleNamespace
 
 from . import settings
@@ -33,13 +34,6 @@ window.glass.frosted .pane {
     background-image: linear-gradient(165deg, rgba(190, 215, 255, 0.42), rgba(120, 150, 205, 0.20) 45%, rgba(90, 120, 180, 0.20) 65%,
                                       rgba(170, 200, 255, 0.38)); }
 window.glass .shine { border-radius: 26px; border: 1px solid rgba(255, 255, 255, 0.35);
-    background-image: radial-gradient(ellipse farthest-side at 50% 0%, rgba(255, 255, 255, 0.17), rgba(255, 255, 255, 0.05) 45%,
-                                      rgba(255, 255, 255, 0) 46%, rgba(255, 255, 255, 0)),
-                      linear-gradient(to bottom, rgba(255, 255, 255, 0.10), rgba(255, 255, 255, 0) 7%, rgba(0, 0, 0, 0) 82%,
-                                      rgba(0, 0, 0, 0.12) 92%, rgba(0, 0, 0, 0.34)),
-                      linear-gradient(to right, rgba(0, 0, 0, 0.18), rgba(0, 0, 0, 0) 5%, rgba(0, 0, 0, 0) 95%, rgba(0, 0, 0, 0.18));
-    background-size: 100% 60%, 100% 100%, 100% 100%; background-repeat: no-repeat;
-    /* Wide shadows in here would look the same, but take twice the time to draw. */
     box-shadow: inset 0 2px 2px rgba(255, 255, 255, 0.60), inset 0 -2px 3px rgba(255, 255, 255, 0.22); }
 window.glass .tools { background: rgba(24, 28, 40, 0.94); border: 1px solid rgba(255, 255, 255, 0.28); border-radius: 18px;
     padding: 3px 3px 3px 12px; box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 3px 8px rgba(0, 0, 0, 0.4); }
@@ -65,6 +59,7 @@ _QUICK = 30  # the same while the user takes part
 _BUTTONS = {1: 272, 2: 274, 3: 273, 8: 275, 9: 276}  # GTK's numbers and those of the kernel
 
 
+@lru_cache(maxsize=2)
 def _rounded(width, height, radius):
     """The shape of the picture: opaque, with round corners."""
     from PIL import Image, ImageDraw
@@ -72,6 +67,43 @@ def _rounded(width, height, radius):
     shape = Image.new("L", (width * 2, height * 2))
     ImageDraw.Draw(shape).rounded_rectangle((0, 0, width * 2 - 1, height * 2 - 1), radius * 2, fill=255)
     return shape.resize((width, height), Image.Resampling.BOX)
+
+
+@lru_cache(maxsize=2)
+def _light(width, height):
+    """What makes the picture bulge: light from above, and edges that turn away from it. Returns a color and how much of it.
+
+    GTK could draw this over the picture, but it would do so again for each one, and not answer the mouse meanwhile.
+    """
+    from PIL import Image
+
+    def between(value, *stops):
+        for (start, low), (end, high) in zip(stops, stops[1:]):
+            if value <= end:
+                return low + (high - low) * (value - start) / (end - start)
+        return stops[-1][1]
+
+    small = 160, 100
+    colors, amounts = [], []
+    for row in range(small[1]):
+        y = (row + 0.5) / small[1]
+        above = between(y, (0, 0.10), (0.07, 0), (1, 0))
+        below = between(y, (0, 0), (0.82, 0), (0.92, 0.12), (1, 0.34))
+        for column in range(small[0]):
+            x = (column + 0.5) / small[0]
+            side = between(min(x, 1 - x), (0, 0.18), (0.05, 0), (0.5, 0))
+            lamp = between(((x - 0.5) ** 2 * 4 + (y / 0.6) ** 2) ** 0.5, (0, 0.17), (0.45, 0.05), (0.75, 0), (2, 0))
+            kept, white = 1 - side, 0
+            for amount, light in ((below, 0), (above, 1), (lamp, 1)):
+                kept, white = kept * (1 - amount), white * (1 - amount) + amount * light
+            amounts.append(round(255 * (1 - kept)))
+            colors.append(round(255 * white / (1 - kept)) if kept < 1 else 0)
+    made = []
+    for values in (colors, amounts):
+        image = Image.new("L", small)
+        image.putdata(values)
+        made.append(image.resize((width, height), Image.Resampling.BICUBIC))
+    return made[0].convert("RGB"), made[1]
 
 
 def show(address, display):
@@ -88,6 +120,7 @@ def main():
     gi.require_version("Gdk", "3.0")
     gi.require_version("GdkPixbuf", "2.0")
     gi.require_version("Gtk", "3.0")
+    from PIL import Image
     from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk
 
     from . import box
@@ -168,9 +201,8 @@ def main():
     stack.add(view)
     wanted = threading.Event()
     wanted.set()
-    last = []
     mine = threading.Event()  # set while the user takes part. Then their own mouse is enough.
-    shape = _rounded(width, height, 2 * (_ROUND - _RIM))
+    pixels = [width]  # how many the picture has across on the monitor
 
     def fit(*_):
         """Make the picture as large as the window allows, and lay the glass closely around it."""
@@ -180,7 +212,8 @@ def main():
         across = (room.width - size) // 2 - _RIM
         down = (room.height - round(size * height / width)) // 2 - _RIM
         if view.get_pixel_size() != size:
-            view.set_pixel_size(size)  # as an icon it is scaled for the monitor too, and so stays sharp
+            view.set_pixel_size(size)  # as an icon it can have more pixels than that, and so stays sharp
+        pixels[0] = size * view.get_scale_factor()
         for layer in (glass, shine):
             for side, space in (("start", across), ("end", across), ("top", down), ("bottom", down)):
                 layer.set_property("margin-" + side, space)
@@ -197,11 +230,13 @@ def main():
         if picture is None:
             Gtk.main_quit()
             return False
-        if last != [picture]:
-            last[:] = [picture]
+        if picture:
+            data, across, down = picture
             view.set_from_gicon(GdkPixbuf.Pixbuf.new_from_bytes(
-                GLib.Bytes.new(picture), GdkPixbuf.Colorspace.RGB, True, 8, width, height, width * 4), Gtk.IconSize.DIALOG)
-            stack.set_visible_child(view)
+                GLib.Bytes.new(data), GdkPixbuf.Colorspace.RGB, True, 8, across, down, across * 4), Gtk.IconSize.DIALOG)
+            if stack.get_visible_child() is not view:
+                stack.set_visible_child(view)
+                glaze()
         # This comes with the next frame, and there is none while nobody can see the window. Then it takes no pictures.
         view.add_tick_callback(seen)
         return False
@@ -214,13 +249,23 @@ def main():
             return ["org.kde.KWin"] if error.matches(Gio.io_error_quark(), Gio.IOErrorEnum.TIMED_OUT) else []
 
     def take():
+        last = None
         while True:
             wanted.wait()
             wanted.clear()
             try:
                 picture = pictures.picture(Job(5), pointer=not mine.is_set())
-                picture.putalpha(shape)
-                picture = picture.tobytes()
+                seen = picture.tobytes(), pixels[0]
+                if seen == last:
+                    picture = ()
+                else:
+                    last, size = seen, (pixels[0], round(pixels[0] * height / width))
+                    # GTK would do this too, but takes much longer, and the window would not answer meanwhile.
+                    picture = picture.resize(size, Image.Resampling.BILINEAR)
+                    light, amount = _light(*size)
+                    picture.paste(light, None, amount)
+                    picture.putalpha(_rounded(*size, (_ROUND - _RIM) * size[0] // max(1, view.get_pixel_size())))
+                    picture = picture.tobytes(), *size
             except Stop:
                 if "org.kde.KWin" in there():
                     wanted.wait(0.5)
@@ -235,7 +280,14 @@ def main():
         """Tell the desktop where the glass is."""
         room, place = glass.get_allocation(), glass.translate_coordinates(window, 0, 0)
         if frost and place:
-            frost[0].shape(*place, room.width, room.height, _ROUND)
+            frost[0].shape(*place, room.width, room.height, _ROUND, _RIM + 1)
+            GLib.timeout_add(100, solid)  # after GTK has said its own
+        return False
+
+    def solid():
+        place, size = glass.translate_coordinates(window, 0, 0), view.get_pixel_size()
+        if stack.get_visible_child() is view and place and size > 4 * _ROUND:
+            frost[0].solid(place[0] + _RIM + 1, place[1] + _RIM + 1, size - 2, round(size * height / width) - 2, _ROUND)
         return False
 
     def shown(*_):

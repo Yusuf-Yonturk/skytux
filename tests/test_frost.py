@@ -19,6 +19,11 @@ class FrostTests(unittest.TestCase):
             self.assertNotIn(corner, covered)
         self.assertEqual({(59 - column, 69 - row) for column, row in covered}, covered)
 
+    def test_the_rim_leaves_out_the_middle(self):
+        whole, rim = ({(column, row) for x, y, width, height in frost._rows(0, 0, 60, 50, 8, *more)
+                       for column in range(x, x + width) for row in range(y, y + height)} for more in ((), (3,)))
+        self.assertEqual(whole - rim, {(column, row) for column in range(3, 57) for row in range(8, 42)})
+
     def test_without_wayland_there_is_none(self):
         display = SimpleNamespace(get_default=lambda: object())
         with patch("gi.repository.Gdk.Display", display), self.assertRaises(Stop):

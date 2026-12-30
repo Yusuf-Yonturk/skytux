@@ -38,9 +38,13 @@ def _interface(name, methods, events=()):
     return _Interface(name, 1, len(methods), _messages(methods), len(events), _messages(events))
 
 
-def _rows(x, y, width, height, radius):
-    """The rectangles that make up one with round corners."""
-    yield x, y + radius, width, height - 2 * radius
+def _rows(x, y, width, height, radius, rim=None):
+    """The rectangles that make up one with round corners, or with a rim only its edge and the ends with the corners."""
+    if rim is None:
+        yield x, y + radius, width, height - 2 * radius
+    else:
+        for left in (x, x + width - rim):
+            yield left, y + radius, rim, height - 2 * radius
     for row in range(radius):
         inset = round(radius - (radius ** 2 - (radius - row - 0.5) ** 2) ** 0.5)
         for line in (y + row, y + height - 1 - row):
@@ -81,7 +85,7 @@ class Frost:
         self._send = self._client.wl_proxy_marshal_flags
         self._send.restype = ctypes.c_void_p
         self._send.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32]
-        surface = ask(gdk.gdk_wayland_window_get_wl_surface, window)
+        self._surface = surface = ask(gdk.gdk_wayland_window_get_wl_surface, window)
         self._compositor = ask(gdk.gdk_wayland_display_get_wl_compositor, display)
         connection = ask(gdk.gdk_wayland_display_get_wl_display, display)
         if not surface or not self._compositor or not connection:
@@ -109,10 +113,17 @@ class Frost:
             raise Stop("The desktop did not take the request.")
         return made
 
-    def shape(self, x, y, width, height, radius):
-        """Blur behind this part of the window. It takes effect with the next frame."""
+    def _tell(self, target, opcode, place):
         region = self._new(self._compositor, 1, self._region, None)
-        for part in _rows(x, y, width, height, radius):
+        for part in _rows(*place):
             self._send(region, 1, None, 1, 0, *map(ctypes.c_int, part))
-        self._send(self._blur, 1, None, 1, 0, ctypes.c_void_p(region))
+        self._send(target, opcode, None, 1, 0, ctypes.c_void_p(region))
         self._send(region, 0, None, 1, 1)  # 1: this ends it
+
+    def shape(self, *place):
+        """Blur behind the edge of this part of the window: x, y, width, height, radius, rim. It takes effect with the next frame."""
+        self._tell(self._blur, 1, place)
+
+    def solid(self, *place):
+        """Nothing shines through this part, so the desktop need not draw what is behind it. GTK forgets it with each new size."""
+        self._tell(self._surface, 4, place)
