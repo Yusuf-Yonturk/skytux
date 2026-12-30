@@ -293,7 +293,7 @@ class GnomeTests(unittest.TestCase):
         self.replies["Place"] = BusError("org.freedesktop.DBus.Error.UnknownMethod")
         desktop = Desktop(shell=self.gnome, portal=SimpleNamespace(usable=True), camera=SimpleNamespace())
         with patch("skytux.desktop.box.ask") as ask, self.assertRaisesRegex(Stop, "older than SkyTux"):
-            desktop.listen(Job(), "", 1, lambda: True, True)
+            desktop.listen(Job(), "", 1, lambda: True, True, lambda: False)
         ask.assert_not_called()
 
     def test_text_goes_to_the_field_or_falls_back_to_keys(self):
@@ -750,7 +750,7 @@ class DesktopTests(unittest.TestCase):
 
     def test_the_box_needs_a_desktop_that_can_place_it(self):
         with self.assertRaisesRegex(Stop, "KDE Plasma"):
-            self.desktop.listen(Job(), "", 1, lambda: True, True)
+            self.desktop.listen(Job(), "", 1, lambda: True, True, lambda: False)
 
     def test_the_box_replaces_the_pill_and_goes_to_its_place(self):
         seen = []
@@ -758,12 +758,12 @@ class DesktopTests(unittest.TestCase):
         self.backend.glow = SimpleNamespace(off=lambda now=False: seen.append(now))
         self.backend.place = lambda job, focus: seen.append(focus) or True
 
-        def ask(job, say, seconds, place, waiting):
+        def ask(job, say, seconds, place, waiting, busy):
             seen.append(place())
             return say
 
         with patch("skytux.desktop.box.ask", ask):
-            self.assertEqual(self.desktop.listen(Job(), "Done.", 1, lambda: True, False), "Done.")
+            self.assertEqual(self.desktop.listen(Job(), "Done.", 1, lambda: True, False, lambda: False), "Done.")
         self.assertEqual(seen, [False, True, False, True])
 
     def test_a_paused_desktop_takes_the_monitor_layout_again(self):
@@ -795,6 +795,40 @@ class DesktopTests(unittest.TestCase):
             self.desktop.click(Job(), (-1500, 900), "left", 1, self.guard)
         self.assertEqual({event[0] for event in self.backend.events}, {"move"})
         self.assertEqual(len(self.backend.events), 5)
+
+    def test_a_push_that_the_next_step_of_the_way_undoes_still_counts(self):
+        look, pushes = self.backend.look, []
+
+        def push(job):
+            # Every step puts the mouse back on its way, so it is never far off.
+            if 5 <= len(self.backend.events) < 15:
+                pushes.append(1)
+                self.backend.pointer = (self.backend.pointer[0], self.backend.pointer[1] + 8)
+            return look(job)
+
+        self.backend.look = push
+        with self.assertRaisesRegex(Taken, "The user moved the mouse."):
+            self.desktop.click(Job(), (-1500, 900), "left", 1, self.guard)
+        self.assertLess(len(pushes), 6)
+        self.assertEqual({event[0] for event in self.backend.events}, {"move"})
+
+    def test_a_desktop_that_answers_late_is_not_the_user(self):
+        look, late = self.backend.look, []
+
+        def slow(job):
+            if self.backend.events and len(late) < 2:
+                late.append(1)
+                if len(late) == 1:
+                    return Scene((), None, (10, 150), self.backend.screens)  # still the old place
+                job.sleep(0.3)
+            return look(job)
+
+        self.backend.look = slow
+        self.desktop.click(Job(), self.start, "left", 1, self.guard)
+        self.assertEqual([event[0] for event in self.backend.events], ["move", "button", "button"])
+
+    def test_connecting_tells_whether_it_was_needed(self):
+        self.assertEqual([self.desktop.connect(Job()) for _ in range(2)], [True, False])
 
     def test_gnome_gets_relative_motion_and_single_wheel_steps(self):
         self.backend.wheel, self.backend.relative = 1, True

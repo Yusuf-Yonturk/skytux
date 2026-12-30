@@ -62,10 +62,11 @@ return true;
 """
 
 _PLACE = """
-const [pid, focus] = target;
+const [pid, focus, last] = target;
 // An earlier box may still be fading out.
 const window = workspace.stackingOrder.filter(w => w.pid === pid && !w.popupWindow && !w.deleted).pop();
-if (!window) return false;
+// Before the box is there, this only finds out which window has the keyboard.
+if (!window) return [false, workspace.activeWindow ? String(workspace.activeWindow.internalId) : ""];
 const area = workspace.clientArea(KWin.MaximizeArea, workspace.activeScreen, workspace.currentDesktop);
 const size = window.frameGeometry;
 const x = Math.round(area.x + (area.width - size.width) / 2), y = area.y + 12;
@@ -77,13 +78,15 @@ if (window.excludeFromCapture !== undefined) window.excludeFromCapture = true;
 // KWin gives a new window the keyboard and puts it in the middle, and it does so after the first calls of this.
 if (focus) workspace.activeWindow = window;
 else if (workspace.activeWindow === window) {
-    const before = workspace.stackingOrder.filter(w => w.normalWindow && w.pid !== pid && !w.minimized && !w.hidden
-        && (w.onAllDesktops || w.desktops.some(d => d.id === workspace.currentDesktop.id))).pop();
+    const open = workspace.stackingOrder.filter(w => w.pid !== pid && !w.minimized && !w.hidden && !w.deleted
+        && (w.onAllDesktops || w.desktops.some(d => d.id === workspace.currentDesktop.id)));
+    // The box of another session is above all others, but the user need not be writing in it.
+    const before = open.find(w => String(w.internalId) === last) ?? open.filter(w => w.normalWindow && !w.keepAbove).pop();
     if (before) workspace.activeWindow = before;
 }
-if (Math.abs(size.x - x) < 2 && Math.abs(size.y - y) < 2) return true;
+if (Math.abs(size.x - x) < 2 && Math.abs(size.y - y) < 2) return [true, null];
 window.frameGeometry = {x, y, width: size.width, height: size.height};
-return false;
+return [false, null];
 """
 
 
@@ -95,6 +98,7 @@ class KWin:
     def __init__(self, bus):
         self.bus = bus
         self.glow = Glow(bus)
+        self._active = None  # the window that had the keyboard before the box opened
 
     def _run(self, job, code, target=None):
         job.check()
@@ -199,7 +203,10 @@ class KWin:
 
     def place(self, job, focus):
         """Put this program's own window at the top of the screen. Returns False until it is there."""
-        return self._run(job, _PLACE, [os.getpid(), focus])
+        done, active = self._run(job, _PLACE, [os.getpid(), focus, self._active])
+        if active is not None:
+            self._active = active
+        return done
 
     def locked(self, job):
         bus = self.bus

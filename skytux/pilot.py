@@ -2,6 +2,7 @@ import base64
 import io
 import json
 import math
+import os
 import time
 import uuid
 from dataclasses import replace
@@ -24,6 +25,7 @@ _CLICKED = 0.8, 1.5, 1.5
 _OTHER = 0, 1.0, 1.5
 _PAGE = 4.5  # a page that is still loading after this long is shown as it is
 _GLIMPSE = 0.06  # seconds to wait for a frame that is only compared with the last one
+_THOUGHT = 10  # seconds between two calls of the same work; it takes the user longer to read and write something new
 _AGAIN = 0, 3.0, 2.5  # a call that only waits, because the last picture still showed the old page
 
 
@@ -46,6 +48,19 @@ def _drag_points(scene, start, end):
     ordered = sorted(fractions)
     for fraction in (*ordered, *((a + b) / 2 for a, b in zip(ordered, ordered[1:]))):
         yield start[0] + fraction * dx, start[1] + fraction * dy
+
+
+def _ancestors():
+    """This process and those that started it, among them the one that shows the user the chat."""
+    pid, found = os.getpid(), set()
+    while pid > 1 and pid not in found:
+        found.add(pid)
+        try:
+            with open(f"/proc/{pid}/stat", encoding="utf-8", errors="replace") as file:
+                pid = int(file.read().rpartition(")")[2].split()[1])
+        except (OSError, ValueError, IndexError):
+            break
+    return found
 
 
 class _TargetClosed(Stop):
@@ -82,8 +97,33 @@ class Pilot:
         self._growing = []
         self._consent = consent
         self._left = None  # where the last action left the mouse
+        self._rest = None  # the same during one piece of work, until the user moves the mouse on purpose
+        self._chat = _ancestors()
+        self._ended = None  # when the last call was over
         self._hand = None  # the window the last action ended in, where a menu may be open on purpose
         self._settled = None  # the frame that ended the last wait, if it can serve as the result
+
+    def begin(self):
+        """Called before each call, as end is after it."""
+        if self._ended is not None and time.monotonic() - self._ended > _THOUGHT:
+            self._rest = None
+
+    def end(self):
+        self._ended = time.monotonic()
+
+    def forget(self):
+        """Where the mouse was does not matter any more: the user has written something, or another session moved it."""
+        self._rest = None
+
+    def _still_free(self, scene):
+        """The user may also take the mouse while the assistant thinks about its next call."""
+        if self._ended is None or self._rest is None or math.dist(scene.pointer, self._rest) <= 30:
+            return
+        under, active = scene.at(scene.pointer), scene.window(scene.active)
+        # It often lies behind the other windows, so being over it is not enough.
+        if under is None or under.pid not in self._chat or active is None or active.pid not in self._chat:
+            raise Taken("The user moved the mouse.")
+        self._rest = None  # they clicked in the chat, for example to approve this call, and can stop it there
 
     @contextmanager
     def _permission(self, job, window, steps=None):
@@ -100,6 +140,7 @@ class Pilot:
             with self.desktop.telling(job, "ask", app, brief=True):
                 answer = self._consent.ask(job, window, kind, steps, lambda: self.desktop.raise_own(job))
             self._note_pointer()  # it only rests where the answer was
+            self._rest = None
             if answer not in ("now", "app", "all"):
                 policy.refused[app] = time.monotonic() + 60
                 raise Stop("The user did not allow this application. Do not try another way.")
@@ -144,8 +185,10 @@ class Pilot:
             return None
         self._hand = None
         before = self._look(job).pointer
+        rest, self._rest = self._rest, None  # should this fail, the mouse may be anywhere
         self.desktop.show(job, window_id)
         after = self._look(job).pointer
+        self._rest = rest and after
         if math.dist(before, after) > 3:
             self._left = after
         return after
@@ -183,11 +226,14 @@ class Pilot:
 
     def open(self, job, app):
         with self.desktop.telling(job, "open", app):
-            return self._open(job, app)
+            result = self._open(job, app)
+        self._rest = self._last_scene.pointer
+        return result
 
     def _open(self, job, app):
         self._unlocked(job)
         scene = self._look(job)
+        self._still_free(scene)
         before, active = {window.id for window in scene.windows}, scene.active
         names = {part for name in self.desktop.open(job, app) for part in _name_parts(name)}
         start = time.monotonic()
@@ -217,6 +263,8 @@ class Pilot:
                 return [_text("Its window is open."), *self.windows(job)]  # the mouse stays out of it
             try:
                 self._show(job, found.id)
+            except Taken:
+                raise
             except Stop:
                 job.check()  # a splash screen may not take the focus, or be gone already
                 continue
@@ -311,6 +359,7 @@ class Pilot:
     def screenshot(self, job, window=None):
         self._unlocked(job)
         scene = self._look(job)
+        self._still_free(scene)
         found = None if window is None else self._find(scene, window)
         asked = found is not None and not self.policy.allows(found)
         with nullcontext() if found is None else self._permission(job, found):
@@ -335,7 +384,8 @@ class Pilot:
 
     def _connect(self, job):
         pointer = self._look(job).pointer
-        self.desktop.connect(job)
+        if self.desktop.connect(job):
+            self._rest = None
         self._unlocked(job)
         scene = self._look(job)
         # KDE's permission dialog outlives the answer for a moment and would be masked out of the first picture.
@@ -371,11 +421,14 @@ class Pilot:
             elif pause == 0.025 or now - still >= 0.4:
                 return pointer
             if now - start >= 8:
-                raise Stop("The pointer did not stop moving.")
+                raise Taken("The pointer did not stop moving.")
 
     def _guard(self, scene, phase, target, pointer, command, point=None, end=None):
         if scene.effects & _DISPLACED:
             raise Stop("The desktop is showing a window switcher.")
+        # First, because the user may also have clicked another window or dragged this one away.
+        if pointer is not None and (phase == "before" or command in ("type", "key")) and math.dist(pointer, scene.pointer) > 30:
+            raise Taken("The pointer was moved by the user.")
         current = self._window(scene, target.id, target)
         if not current.shown:
             raise Stop("The target window was hidden.")
@@ -385,8 +438,6 @@ class Pilot:
             if scene.owns(current.id, scene.active):
                 raise Stop("A dialog you may not use is open over this window. Ask the user to answer it.")
             raise _TargetClosed("The target window lost focus.")
-        if pointer is not None and (phase == "before" or command in ("type", "key")) and math.dist(pointer, scene.pointer) > 30:
-            raise Taken("The pointer was moved by the user.")
         if point is not None:
             positions = (point,) if end is None else _drag_points(scene, point, end)
             if any(not self.policy.belongs(scene.at(position), current, scene) for position in positions):
@@ -465,7 +516,9 @@ class Pilot:
         """Do steps that need no picture, which saves the assistant a turn."""
         self.policy.check_steps(steps)
         self._unlocked(job)
-        found = self._find(self._look(job), window)
+        scene = self._look(job)
+        self._still_free(scene)
+        found = self._find(scene, window)
         self.policy.check_unseen(found.app, steps)
         with self._permission(job, found, steps), self.desktop.glowing(job, found.app, _harmless(note, steps)):
             scene = self._connect(job)
@@ -502,8 +555,12 @@ class Pilot:
         self._settled = None
         try:
             self._unlocked(job)
+            if self.desktop.connect(job):
+                self._rest = None  # the desktop may have asked the user, who needs the mouse for the answer
+            self._still_free(self._look(job))  # they may be leaving the chat right now
             pointer = self._idle_pointer(job)
             scene = self._look(job)
+            self._still_free(scene)
             current = self._window(scene, target.id, target)
             self._unlocked(job)
             away = False
@@ -611,11 +668,14 @@ class Pilot:
                         baseline = None
         except Stop as error:
             detail = " The step may have partially executed." if partial else ""
+            self._rest = None if isinstance(error, Taken) or self._last_scene is None else self._last_scene.pointer
+            stopped = f"Stopped at step {i} of {n} ({command}); {i - 1} finished. {error}{detail}"
+            if isinstance(error, Taken):
+                raise Taken(stopped) from None
             advice = ("Call windows to see what is open now." if isinstance(error, _TargetClosed)
                       else "Take a new screenshot before going on.")
-            kind = Taken if isinstance(error, Taken) else Stop
-            raise kind(f"Stopped at step {i} of {n} ({command}); {i - 1} finished. "
-                       f"{error}{detail} {advice}") from None
+            raise Stop(f"{stopped} {advice}") from None
+        self._rest = pointer
         try:
             if command in _INPUT:
                 job.sleep(0.25)  # for the menu or text it brings up

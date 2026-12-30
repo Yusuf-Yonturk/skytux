@@ -155,6 +155,7 @@ class Desktop:
         return apps.names(info)
 
     def connect(self, job):
+        """Returns True if this was needed. The desktop may have asked the user then."""
         self._check(job)
         self._portal.connect(job)
         self._check(job)
@@ -170,6 +171,8 @@ class Desktop:
                 self._portal.move_by((-1, 0), job)
                 job.sleep(0.1)
             self._screens = screens
+            return True
+        return False
 
     @property
     def monitor(self):
@@ -230,14 +233,14 @@ class Desktop:
             self._lit = False
             glow.off(now=taken)
 
-    def listen(self, job, say, seconds, waiting, focus):
+    def listen(self, job, say, seconds, waiting, focus, busy):
         """Let the user write to the assistant at the top of the screen. See box.ask."""
         place = getattr(self._shell, "place", None)
         if place is None:
             raise Stop("SkyTux can only listen on KDE Plasma and GNOME.")
         if self._shell.locked(job):
             raise Stop("The screen is locked.")
-        place(job, focus)  # nothing to place yet, but this says it when the desktop cannot do it
+        place(job, False)  # nothing to place yet, but this says it when the desktop cannot do it
         self._shell.glow.off(now=True)  # the pill is in the same place
 
         def put():
@@ -246,7 +249,7 @@ class Desktop:
             except Stop:
                 return False
 
-        return box.ask(job, say, seconds, put, waiting)
+        return box.ask(job, say, seconds, put, waiting, busy)
 
     def rest(self):
         self._camera.rest()
@@ -300,14 +303,22 @@ class Desktop:
         seconds = min(0.35, 0.12 + distance / 5000)
         begun = time.monotonic()
         sent = [start]
+        astray = 0  # how far the user has pushed the mouse off its way so far
         while (part := (time.monotonic() - begun) / seconds) < 1:
             eased = part * part * (3 - 2 * part)
             sent.append(tuple(a + (b - a) * eased for a, b in zip(start, end)))
             self._send(job, *sent[-2:])
             job.sleep(0.008)
-            pointer = self.look(job).pointer
+            scene = self.look(job)
+            pointer = scene.pointer
             # The report may lag a few steps behind, but it has to be on the way.
-            if min(math.dist(pointer, place) for place in sent[-6:]) > 30:
+            off = min(math.dist(pointer, place) for place in sent[-6:])
+            # An absolute step undoes the push before it, so only their sum shows a hand on the mouse. Between monitors
+            # of different height the way may lead past the edge, where the desktop holds the mouse back.
+            if off > 2 and not self._shell.relative and all(
+                    any(screen.contains(place) for screen in scene.screens) for place in sent[-6:]):
+                astray += off
+            if max(off, astray) > 30:
                 raise Taken("The user moved the mouse.")
         return sent[-1]
 
@@ -321,9 +332,11 @@ class Desktop:
                 deadline.sleep(0.006)
         except Stop:
             self._check(job)
-            if deadline.left <= 0:
+            if deadline.left > 0:
+                raise
+            scene = self.look(job)  # a slow answer is not the user
+            if math.dist(scene.pointer, point) > 2:
                 raise Taken("The user moved the mouse.") from None
-            raise
         guard(scene, "during")
         self._check(job)
 

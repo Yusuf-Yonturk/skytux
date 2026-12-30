@@ -12,12 +12,12 @@ from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from PIL import Image
 
 from skytux import __main__, consent
-from skytux.mcp import Server, session_lock
+from skytux.mcp import Server, _others_work, session_lock
 from skytux.model import Rect, Scene, Stop, Taken, Window
 from skytux.pilot import Pilot
 from skytux.policy import Policy, read_shortcuts, tier
@@ -618,6 +618,203 @@ class PilotTests(unittest.TestCase):
             self.pilot.act(self.clock, image, [{"do": "key", "key": "a"}])
         self.assertLessEqual(self.clock.now - start, 8.05)
 
+    def test_moving_the_mouse_between_two_calls_stops_the_work(self):
+        step = [{"do": "key", "key": "a"}]
+
+        def work(move=(5, 5), pause=4.0, looks=0):
+            self.desktop.pointer = (5, 5)
+            self.pilot.forget()
+            image = self.shot()
+            for call in range(looks + 2):
+                self.pilot.begin()
+                try:
+                    if call == 0 or call == looks + 1:
+                        self.pilot.act(self.clock, image, step)
+                    else:
+                        self.pilot.windows(self.clock)
+                finally:
+                    self.pilot.end()
+                if call == 0:
+                    self.desktop.pointer = move
+                self.clock.now += pause
+
+        work()
+        work(move=(25, 5))  # the table shook
+        work(move=(65, 5), pause=11)  # by then the user has written something new
+        for looks in (0, 1, 3):
+            self.desktop.trace.clear()
+            with self.subTest(looks=looks), self.assertRaisesRegex(Taken, "moved the mouse"):
+                work(move=(65, 5), looks=looks)
+            self.assertEqual(sum(event[0] == "key" for event in self.desktop.trace), 1)
+
+    def after_work(self):
+        image = self.shot()
+        self.pilot.act(self.clock, image, [{"do": "key", "key": "a"}])
+        self.pilot.end()
+        return image
+
+    def test_a_move_between_calls_also_stops_what_brings_a_window_to_the_front(self):
+        self.after_work()
+        self.desktop.pointer = (65, 5)
+        self.desktop.trace.clear()
+        for call in (lambda: self.pilot.screenshot(self.clock, TARGET.id),
+                     lambda: self.pilot.act_unseen(self.clock, TARGET.id, [{"do": "key", "key": "End"}])):
+            with self.assertRaises(Taken):
+                call()
+        self.assertEqual(self.desktop.trace, [])
+
+    def test_a_click_in_the_window_of_the_chat_does_not_stop_the_work(self):
+        image = self.after_work()
+        chat = replace(OTHER, id="chat", pid=os.getppid(), frame=Rect(60, 0, 30, 30))
+        self.desktop.windows = (TARGET, chat)
+        self.desktop.pointer = (65, 5)
+        with self.assertRaises(Taken):  # it only lies there
+            self.pilot.act(self.clock, image, [{"do": "key", "key": "a"}])
+        self.desktop.pointer = (5, 5)
+        image = self.after_work()
+        self.desktop.pointer, self.desktop.active = (65, 5), chat.id
+        self.pilot.act(self.clock, image, [{"do": "key", "key": "a"}])
+        self.pilot.end()
+        self.desktop.pointer = (5, 50)
+        with self.assertRaises(Taken):  # but the next move does
+            self.pilot.act(self.clock, image, [{"do": "key", "key": "a"}])
+
+    def test_a_click_into_another_window_is_the_user_and_not_a_lost_focus(self):
+        for change in ({"active": OTHER.id}, {"windows": (replace(TARGET, frame=Rect(9, 0, 80, 60)),)}):
+            with self.subTest(change=change):
+                self.desktop.windows, self.desktop.active, self.desktop.pointer = (TARGET, OTHER), TARGET.id, (5, 5)
+                self.desktop.during_hook = None
+                image = self.shot()
+                self.desktop.during_hook = lambda: vars(self.desktop).update(change, pointer=(65, 5))
+                with self.assertRaises(Taken):
+                    self.pilot.act(self.clock, image, [{"do": "type", "text": "x"}])
+
+    def test_a_window_that_could_not_be_shown_leaves_no_wrong_place_of_the_mouse(self):
+        image = self.after_work()
+        self.desktop.warps = True
+        self.desktop.clear = lambda job: None
+        show, tries = self.desktop.show, []
+
+        def slow(job, window_id):
+            tries.append(1)
+            self.desktop.pointer = (50, 30)
+            if len(tries) == 1:
+                raise Stop("The window did not become visible and active.")
+            show(job, window_id)
+
+        self.desktop.show = slow
+        with self.assertRaises(Stop):
+            self.pilot._show(self.clock, TARGET.id)
+        self.pilot.act(self.clock, image, [{"do": "key", "key": "a"}])
+
+    def test_a_move_after_an_application_opened_or_a_step_failed_counts_too(self):
+        image = self.after_work()
+        self.pilot.forget()
+        self.desktop.open_hook = lambda: setattr(self.desktop, "active", TARGET.id)
+        self.pilot.open(self.clock, "Allowed")
+        self.desktop.pointer = (65, 5)
+        with self.assertRaises(Taken):
+            self.pilot.screenshot(self.clock)
+        self.pilot.forget()
+        self.desktop.pointer = (5, 5)
+        self.desktop.windows = (replace(TARGET, frame=Rect(9, 0, 80, 60)),)
+        with self.assertRaisesRegex(Stop, "window moved"):
+            self.pilot.act(self.clock, image, [{"do": "key", "key": "a"}])
+        self.desktop.pointer = (65, 5)
+        with self.assertRaises(Taken):
+            self.pilot.screenshot(self.clock)
+
+    def test_only_a_question_of_the_desktop_excuses_a_move_at_the_start_of_a_call(self):
+        for asked in (False, True):
+            with self.subTest(asked=asked):
+                self.desktop.pointer = (5, 5)
+                self.pilot.forget()
+                self.after_work()
+
+                def connect(job):
+                    self.desktop.pointer = (65, 5)
+                    return asked
+
+                with patch.object(self.desktop, "connect", connect):
+                    with nullcontext() if asked else self.assertRaises(Taken):
+                        self.pilot.act_unseen(self.clock, TARGET.id, [{"do": "key", "key": "End"}])
+
+    def test_leaving_the_chat_after_an_approval_does_not_stop_the_work(self):
+        image = self.after_work()
+        self.desktop.windows = (TARGET, replace(OTHER, id="chat", pid=os.getppid(), frame=Rect(60, 0, 30, 30)))
+        self.desktop.pointer, self.desktop.active = (65, 5), "chat"
+        start = self.clock.now
+
+        def leave(_):
+            if self.clock.now - start < 0.1:
+                self.desktop.pointer = (45, 45)
+
+        self.clock.on_sleep = leave
+        self.pilot.act(self.clock, image, [{"do": "key", "key": "a"}])
+
+    def test_taking_the_mouse_from_a_window_that_opens_is_not_swallowed(self):
+        self.desktop.opens = (OTHER,)
+        self.desktop.show = MagicMock(side_effect=Taken("The user moved the mouse."))
+        with self.assertRaises(Taken):
+            self.pilot.open(self.clock, "Other")
+
+    def test_moving_the_mouse_stops_the_start_of_an_application_too(self):
+        image = self.shot()
+        self.pilot.begin()
+        self.pilot.act(self.clock, image, [{"do": "key", "key": "a"}])
+        self.pilot.end()
+        self.desktop.pointer = (65, 5)
+        self.pilot.begin()
+        with self.assertRaises(Taken):
+            self.pilot.open(self.clock, "Other")
+        self.assertNotIn(("open", "Other"), self.desktop.trace)
+
+    def test_after_the_user_took_the_mouse_nothing_moves_until_they_say_so(self):
+        server = Server(lambda: self.desktop, self.pilot.policy, None, None)
+        server._pilot = self.pilot
+        steps = [{"do": "key", "key": "a"}]
+        image = self.shot()
+
+        def call(name, **arguments):
+            params = {"name": name, "arguments": arguments}
+            self.assertTrue(server._valid_call(params))
+            with patch("skytux.mcp.session_lock", nullcontext), patch("skytux.mcp.Job", lambda: self.clock):
+                result = server._call(params, None)
+            return result.get("isError", False), result["content"][0]["text"]
+
+        def take():
+            self.desktop.during_hook = lambda: setattr(self.desktop, "pointer", (65, 5))
+            failed, text = call("act", image=image, steps=steps)
+            self.desktop.during_hook, self.desktop.pointer = None, (5, 5)
+            self.assertTrue(failed)
+            self.assertIn("go_on", text)
+            self.assertNotIn("Take a new screenshot", text)
+
+        self.assertFalse(call("act", image=image, steps=steps, go_on=True)[0])  # means nothing yet
+        take()
+        self.desktop.trace.clear()
+        for name, arguments in (("act", {"image": image, "steps": steps}), ("open", {"app": "Other"}),
+                                ("act", {"image": image, "steps": steps, "go_on": False}), ("screenshot", {})):
+            failed, text = call(name, **arguments)
+            self.assertTrue(failed)
+            self.assertIn("go_on", text)
+        self.assertEqual(self.desktop.trace, [])
+        self.assertFalse(call("windows")[0])
+        self.assertFalse(call("act", image=image, steps=steps, go_on=True)[0])
+        self.assertFalse(call("act", image=image, steps=steps)[0])
+        take()
+        call("act", image=image, steps=steps, go_on=True)
+        self.desktop.pointer = (65, 5)
+        for go_on, stopped in ((False, True), (True, False), (False, False)):  # one word from the user is enough
+            self.assertEqual(call("open", app="Other", go_on=go_on)[0], stopped)
+        self.desktop.pointer = (5, 5)
+        take()
+        self.desktop.listen = lambda *_: "go on"  # they have said so in the box
+        call("listen")
+        self.assertFalse(call("act", image=image, steps=steps)[0])
+        for arguments in ({"app": "x", "go_on": 1}, {"go_on": True}):
+            self.assertFalse(server._valid_call({"name": "open", "arguments": arguments}))
+
     def test_guard_window_pointer_focus_lock_and_partial(self):
         image = self.shot()
         steps = [{"do": "wait", "ms": 100}, {"do": "key", "key": "a"}]
@@ -645,7 +842,7 @@ class PilotTests(unittest.TestCase):
         with self.assertRaisesRegex(Stop, "covers the input point"):
             self.pilot.act(self.clock, image, [{"do": "drag", "x": 0, "y": 25, "to_x": 50, "to_y": 25}])
         self.desktop.during_hook = lambda: setattr(self.desktop, "pointer", (65, 5))
-        with self.assertRaisesRegex(Stop, "may have partially executed.*Take a new screenshot"):
+        with self.assertRaisesRegex(Stop, "may have partially executed"):
             self.pilot.act(self.clock, image, [{"do": "type", "text": "x"}])
 
     def test_wait_stable_reaction_quiet_and_animation_deadlines(self):
@@ -664,8 +861,8 @@ class PilotTests(unittest.TestCase):
 
                 self.desktop.picture_hook = page
                 self.pilot.act(self.clock, image, steps)
-                self.assertEqual(self.desktop.trace[0], "picture")
-                self.assertEqual(self.desktop.trace[1][0], "click")
+                self.assertEqual(self.desktop.trace[:2], ["connect", "picture"])
+                self.assertEqual(self.desktop.trace[2][0], "click")
                 self.assertAlmostEqual(self.clock.now - start, expected, delta=0.23)
         start = self.clock.now
         self.pilot.act(self.clock, image, [{"do": "wait_stable", "ms": 200}])
@@ -1100,7 +1297,7 @@ class PilotTests(unittest.TestCase):
 
     def test_act_needs_exactly_one_of_image_and_window(self):
         server = Server(lambda: self.desktop, self.pilot.policy, None, None)
-        server._pilot = SimpleNamespace(desktop=self.desktop, act=lambda job, image, steps, note: ("seen", image),
+        server._pilot = SimpleNamespace(desktop=self.desktop, begin=lambda: None, end=lambda: None, act=lambda job, image, steps, note: ("seen", image),
                                         act_unseen=lambda job, window, steps, note: ("unseen", window))
         for args, result in (({"image": "a", "note": "x"}, ("seen", "a")), ({"window": "b"}, ("unseen", "b")),
                              ({"image": "a", "window": "b"}, None), ({}, None)):
@@ -1140,7 +1337,7 @@ class PilotTests(unittest.TestCase):
         server = Server(lambda: self.desktop, self.pilot.policy, None, None)
         seen, answers = [], ["open my mail", None, "", "again"]
 
-        def listen(job, say, seconds, waiting, focus):
+        def listen(job, say, seconds, waiting, focus, busy):
             seen.append((say, focus))
             self.assertTrue(waiting())
             server._requests.put("x")
@@ -1159,11 +1356,29 @@ class PilotTests(unittest.TestCase):
 
     def test_listen_stops_sharing_the_screen_while_nobody_writes(self):
         server = Server(lambda: self.desktop, self.pilot.policy, None, None)
-        self.desktop.listen = lambda job, say, seconds, waiting, focus: [waiting(), waiting()] and None
+        self.desktop.listen = lambda job, say, seconds, waiting, focus, busy: [waiting(), waiting()] and None
         self.desktop.trace.clear()
         with patch("skytux.mcp._IDLE", -1):
             server._call({"name": "listen"}, None)
         self.assertEqual(self.desktop.trace, ["pause"])
+
+    def test_the_next_box_takes_the_keyboard_if_the_last_one_never_opened(self):
+        server = Server(lambda: self.desktop, self.pilot.policy, None, None)
+        seen = []
+
+        def listen(job, say, seconds, waiting, focus, busy):
+            seen.append(focus)
+            self.assertIs(busy, _others_work)
+            if ends == "cancelled":
+                job.cancelled.set()
+            if ends != "typed":
+                raise Stop(ends)
+            return "x"
+
+        self.desktop.listen = listen
+        for ends in ("locked", "locked", "typed", "locked", "typed", "cancelled", "typed"):
+            server._call({"name": "listen"}, None)
+        self.assertEqual(seen, [True, True, True, False, False, False, True])
 
     def test_listen_takes_only_text(self):
         for args, valid in (({}, True), ({"say": "x"}, True), ({"say": 1}, False), ({"text": "x"}, False)):
@@ -1294,6 +1509,26 @@ class MCPTests(unittest.TestCase):
     def setUp(self):
         runtime = self.enterContext(tempfile.TemporaryDirectory())
         self.enterContext(patch.dict(os.environ, {"XDG_RUNTIME_DIR": runtime}))
+
+    def test_the_lock_tells_whether_another_session_was_there(self):
+        self.assertFalse(_others_work())
+        for pid, others in ((1, False), (1, False), (22, True), (1, True), (1, False)):
+            with patch("skytux.mcp.os.getpid", lambda: pid), session_lock() as seen:
+                self.assertEqual(seen, others)
+                self.assertTrue(_others_work())
+            self.assertFalse(_others_work())
+
+    def test_the_mouse_another_session_has_moved_was_not_the_user(self):
+        desktop = Desktop()
+        server = Server(lambda: desktop, rule(), None, None)
+        steps = [{"do": "key", "key": "End"}]
+        for pid, moved in ((None, False), (22, False), (None, True)):
+            if pid:
+                with patch("skytux.mcp.os.getpid", lambda: pid), session_lock():
+                    pass
+            result = server._call({"name": "act", "arguments": {"window": TARGET.id, "steps": steps}}, None)
+            self.assertEqual(result.get("isError", False), moved)
+            desktop.pointer = (desktop.pointer[0] + 60, 5) if desktop.pointer[0] < 60 else (5, 5)
 
     def start(self, factory, update=None):
         io = RpcIO()

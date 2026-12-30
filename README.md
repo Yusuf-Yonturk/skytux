@@ -32,7 +32,7 @@ An open-source alternative to OpenAI Skydive for Claude Code on Linux.
 
 - **Sees a window** when it asks for a picture of it, and only if you allowed that application.
 - **Clicks, types, scrolls and presses keys** in it, and starts applications.
-- **Works in front of you.** You see everything happen on your own screen. Move the mouse and the current action stops.
+- **Works in front of you.** You see everything happen on your own screen. Move the mouse and it stops until you say "go on".
 - **Asks first.** It needs your permission before it looks at or uses an application. Known password managers and the
   lock screen are always blocked.
 - **Collects nothing.** The pictures do go to the assistant, so its provider receives them. SkyTux itself uses the network
@@ -99,9 +99,15 @@ Starting an installed application needs no permission. Looking at it or using it
 Some windows are always blocked: password managers, password prompts, the lock screen, the desktop's panel and its own
 permission dialogs, SkyTux's permission window and the Claude desktop app.
 
-Windows you have not allowed are painted black in the pictures. If you move the mouse, the current action stops, but the
-assistant can start another one. To stop it completely, stop the assistant or, on KDE Plasma and GNOME, end the
-screen sharing in the panel.
+Windows you have not allowed are painted black in the pictures.
+
+If you move the mouse while the assistant uses a window, it stops. That also works in the pauses in which it thinks about
+its next step, up to ten seconds long, once it has started an application or used the mouse or keyboard. Only a
+click in the window of your chat does not stop it then, because you may have to approve a step there.
+
+After that, SkyTux refuses to take pictures, click, type or start applications until the assistant says that you have told
+it to go on. SkyTux cannot check that, so to be sure, stop the assistant or, on KDE Plasma and GNOME, end the screen
+sharing in the panel.
 
 After five minutes without a request, SkyTux stops sharing the screen, mouse and keyboard, and shares them again with the
 next one. It keeps sharing them if the desktop would have to ask you again.

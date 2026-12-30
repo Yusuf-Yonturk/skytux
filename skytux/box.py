@@ -9,8 +9,10 @@ import time
 
 from .model import Stop, plain
 
-_ENGLISH = {"title": "Write to the assistant", "hint": "What shall I do?", "close": "Stop listening"}
-_TURKISH = {"title": "Asistana yaz", "hint": "Ne yapayım?", "close": "Dinlemeyi bitir"}
+_ENGLISH = {"title": "Write to the assistant", "hint": "What shall I do?", "close": "Stop listening",
+            "busy": "Another session is working"}
+_TURKISH = {"title": "Asistana yaz", "hint": "Ne yapayım?", "close": "Dinlemeyi bitir",
+            "busy": "Başka bir oturum çalışıyor"}
 
 _CSS = b"""
 window { background: transparent; }
@@ -33,6 +35,9 @@ _PENGUIN = b"""<svg xmlns="http://www.w3.org/2000/svg" width="28" height="28">
 <rect x="11" y="16" width="6" height="4" rx="2" fill="#ff9d2e"/></svg>"""
 
 WIDTH = 520
+_PAUSE = 120  # seconds after which a text that nobody goes on with no longer keeps the box open
+
+_draft = ""  # such a text. The next box has it again. It is never written anywhere.
 
 
 def _penguin(Gtk, GdkPixbuf, GLib):
@@ -45,12 +50,13 @@ def _penguin(Gtk, GdkPixbuf, GLib):
         return Gtk.Label(label="SkyTux")  # no SVG support installed
 
 
-def ask(job, say, seconds, place, waiting=lambda: True):
+def ask(job, say, seconds, place, waiting=lambda: True, busy=lambda: False):
     """Show the box, with what the assistant has to say, until the user answers.
 
     Returns the text, "" if the user closed the box, or None if there was no answer in that many seconds or waiting
-    returned False.
+    returned False. While busy returns True, another assistant session may be typing, and the box takes nothing.
     """
+    global _draft
     import gi
 
     gi.require_version("Gdk", "3.0")
@@ -82,6 +88,7 @@ def ask(job, say, seconds, place, waiting=lambda: True):
     outside.add(row)
     row.pack_start(_penguin(Gtk, GdkPixbuf, GLib), False, False, 0)
     entry = Gtk.Entry(placeholder_text=words["hint"], max_length=4000, has_frame=False)
+    entry.set_text(_draft)
     row.pack_start(entry, True, True, 0)
     close = Gtk.Button(label="\u2715", tooltip_text=words["close"], can_focus=False)
     row.pack_end(close, False, False, 0)
@@ -91,24 +98,40 @@ def ask(job, say, seconds, place, waiting=lambda: True):
     close.connect("clicked", lambda _: answer.append(""))
     window.connect("delete-event", lambda *_: answer.append("") or True)
     window.connect("key-press-event", lambda _, event: event.keyval == Gdk.KEY_Escape and not answer.append(""))
+    written = start = time.monotonic()
+    asked = -1.0  # when busy was asked last
+    draft = entry.get_text()
     window.show_all()
+    entry.select_region(-1, -1)  # showing it selects the draft, and the next key would replace it
     context = GLib.MainContext.default()
-    start = time.monotonic()
     placed = False
     try:
         while not answer:
             job.cancelled.wait(0.015)
             if job.cancelled.is_set():
+                _draft = draft.strip()
                 raise Stop("Cancelled.")
+            now = time.monotonic()
+            if now - asked >= 0.1:
+                asked, closed = now, busy()
+                if closed == entry.get_sensitive():
+                    entry.set_sensitive(not closed)
+                    entry.set_placeholder_text(words["busy" if closed else "hint"])
+                    if not closed:
+                        entry.grab_focus_without_selecting()
             while context.iteration(False):
                 pass
-            now = time.monotonic()
+            if entry.get_text() != draft:
+                draft, written = entry.get_text(), now
             if not placed:
                 # The desktop still moves it and gives it the keyboard for a moment after it has appeared.
                 placed = place() and now - start > 0.5 or now - start > 2
+            over = not waiting() or now - start > seconds
             # Whoever is writing gets to finish.
-            if not entry.get_text() and (now - start > seconds or not waiting()):
+            if over and (not draft.strip() or now - written > _PAUSE):
+                _draft = draft.strip()
                 return None
+        _draft = ""
         return answer[0]
     finally:
         window.destroy()
