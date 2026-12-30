@@ -57,12 +57,21 @@ def _file():
     return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "skytux" / "results"
 
 
+def _results():
+    try:
+        return _file().read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        return ""
+
+
 def opens():
     """Whether the files of finished background work open without a question."""
-    try:
-        return _file().read_text(encoding="utf-8", errors="replace").strip() == "open"
-    except OSError:
-        return False
+    return _results() == "open"
+
+
+def offered():
+    """Whether the user has already been offered that choice."""
+    return _results() in ("ask", "open")
 
 
 def set_opens(value):

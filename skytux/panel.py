@@ -20,12 +20,12 @@ _WORDS = {
            "done": "The work in the background is done", "ask": "The work is done. Shall I open it?", "open": "OK",
            "each": "Ask every time", "settings": "Settings", "opened": "Opened", "close": "Close",
            "failed": "Could not be opened",
-           "hint": "From now on I will open such files without asking. You can change that with the gear."},
+           "hint": "You are offered this only the first time. Later you can change it in the settings, with the gear."},
     "tr": {"title": "SkyTux arka planda", "stop": "Durdur", "start": "Arka planda çalışıyor",
            "done": "Arka plandaki iş bitti", "ask": "Arka plandaki iş bitti. Açayım mı?", "open": "Tamam",
            "each": "Her seferinde sor", "settings": "Ayarlar", "opened": "Açıldı", "close": "Kapat",
            "failed": "Açılamadı",
-           "hint": "Bundan sonra sormadan açacağım. Bunu dişliden değiştirebilirsin."},
+           "hint": "Bu seçenek yalnız ilk soruda çıkar. Sonra dişliden, ayarlardan değiştirebilirsin."},
 }
 _NEWS = 10  # seconds for which the bar stays when there is nothing to answer
 
@@ -244,13 +244,11 @@ def main():
         write("", own["done"])
         home = os.path.expanduser("~")
         names = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.MIDDLE, max_width_chars=1, no_show_all=not files)
-        hint = Gtk.Label(label=own["hint"], xalign=0, wrap=True, max_width_chars=50, no_show_all=True)
+        hint = Gtk.Label(label=own["hint"], xalign=0, wrap=True, max_width_chars=50)
         hint.get_style_context().add_class("hint")
         choice = Gtk.Box(margin_start=8, margin_end=4, margin_bottom=6)
         each = Gtk.CheckButton(label=own["each"], active=True, can_focus=False)
-        each.connect("toggled", lambda _: hint.set_visible(not each.get_active()))
-        choice.pack_start(each, False, False, 0)
-        yes = Gtk.Button(label=own["open"], can_focus=False)
+        yes = Gtk.Button(label=own["open"], can_focus=False, valign=Gtk.Align.CENTER)
         yes.get_style_context().add_class("word")
         yes.get_style_context().add_class("main")
         choice.pack_end(yes, False, False, 0)
@@ -269,20 +267,31 @@ def main():
             if not failed:
                 Gtk.main_quit()
                 return
-            choice.hide()
-            hint.hide()
+            for part in (each, hint, yes):
+                part.hide()
             write("", own["done"])
             name(failed, own["failed"] + ":\n")
             settle()
 
         yes.connect("clicked", answer)
-        outside.add(names)
         name(files)
         if files and not settings.opens():
             write("", own["ask"])
+            if settings.offered():
+                choice.set_margin_start(0)
+                choice.pack_start(names, True, True, 0)
+            else:  # only with the first question, later the settings are the place for it
+                outside.add(names)
+                choice.pack_start(each, False, False, 0)
+                try:
+                    settings.set_opens(False)
+                except OSError:
+                    pass
             outside.add(choice)
-            outside.add(hint)
+            if each.get_parent():
+                outside.add(hint)
         else:
+            outside.add(names)
             failed = show(files)
             if files:
                 name(failed or files, own["failed" if failed else "opened"] + ":\n")

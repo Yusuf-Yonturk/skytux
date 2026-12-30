@@ -407,6 +407,15 @@ panel.main()""")
         until(lambda: opened.read_text().count(file) == 2)
         until(lambda: not shell.look(Job(5)).windows)  # and it goes by itself
         self.assertEqual((folder / "asked").read_text(), "xxx")  # but not while nobody could see it
+        settings.set_opens(False)
+        bar(3)  # asks again, but does not offer the choice again
+        window = until(lambda: next((w for w in shell.look(Job(5)).windows if 60 < w.frame.height < 95 and w.frame.y < 20), None))
+        time.sleep(0.3)
+        hands.move((window.frame.x + window.frame.width - 40, window.frame.y + 55), Job(5))
+        hands.button(272, 1, Job(5))
+        hands.button(272, 0, Job(5))
+        until(lambda: opened.read_text().count(file) == 3)
+        self.assertFalse(settings.opens())
 
     def test_nothing_is_left_when_the_server_dies_while_it_starts(self):
         code = """
@@ -581,9 +590,9 @@ class SettingsTests(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, {"XDG_CONFIG_HOME": self.enterContext(tempfile.TemporaryDirectory())}))
 
     def test_files_open_without_a_question_only_once_the_user_wants_that(self):
-        self.assertFalse(settings.opens())
+        self.assertFalse(settings.opens() or settings.offered())
         settings.set_opens(True)
-        self.assertTrue(settings.opens())
+        self.assertTrue(settings.opens() and settings.offered())
         self.assertEqual(settings._file().stat().st_mode & 0o777, 0o600)
         settings.set_opens(False)
         self.assertFalse(settings.opens())
