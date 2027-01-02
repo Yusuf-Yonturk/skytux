@@ -21,13 +21,46 @@ It is a local <a href="https://modelcontextprotocol.io">MCP</a> server, so it al
 <a href="https://www.opensourcealternatives.to/item/skytux"><img src="https://www.opensourcealternatives.to/badge-osa.svg" alt="As seen on Open Source Alternatives"></a>
 </p>
 
-## New in 0.4.0: it works while you do
+## Two ways to work
 
-<p align="center"><img src="docs/background.gif" width="1000" alt="On the left you work out 12 x 8 + 4 in a calculator with your mouse. On the right a glass window shows the hidden desktop, where the assistant types into KWrite with a mouse of its own. A blue bar at the top has the buttons Watch and Stop"></p>
+<table>
+<tr>
+<td width="50%" valign="top">
+<img src="docs/screen.gif" width="100%" alt="The assistant works out 12 x 8 + 4 in KCalc on your screen, then clicks into KWrite and writes down the total. A pill at the top says what it is doing and an orange light follows the mouse">
+<h3>On your screen</h3>
+The assistant uses your windows with the mouse and keyboard, and you watch each step. This is how it normally works. Move your
+mouse and it stops.
+<br><br>
+<sub>KDE Plasma, GNOME and Hyprland</sub>
+</td>
+<td width="50%" valign="top">
+<img src="docs/background.gif" width="100%" alt="On the left you use a calculator with your mouse. On the right a glass window shows the hidden desktop, where the assistant writes notes at the same time. A blue bar at the top has the buttons Watch and Stop">
+<h3>In the background <sup>new in 0.4.0</sup></h3>
+Say "in the background", and it gets a hidden desktop with a mouse and keyboard of its own. You go on with yours. <b>Watch</b>
+shows its work live, and <b>Stop</b> ends it. <a href="#work-in-the-background">More about it</a>
+<br><br>
+<sub>Only KDE Plasma so far, for files and documents</sub>
+</td>
+</tr>
+</table>
 
-Ask for something "in the background", and the assistant gets a hidden desktop with a mouse and keyboard of its own. You go
-on with yours. **Watch** shows its work live, a switch there lets you take part, and **Stop** ends it. Only on KDE Plasma so
-far. [More about it](#work-in-the-background)
+**A longer task on the screen:** drawing a landscape in Affinity, sped up.
+
+<img src="docs/demo.gif" width="100%" alt="Claude drawing a sunset over mountains in Affinity with the mouse and keyboard, sped up">
+
+<details>
+<summary><b>Watch two more</b>: sorting 200 files, and filling in a report from a web page</summary>
+<br>
+
+**Sorting 200 files into folders**
+
+<img src="docs/demo-files.gif" width="100%" alt="Claude filtering mixed files in Dolphin and moving them into seven folders">
+
+**Reading a web page and filling in a report**
+
+<img src="docs/demo-report.gif" width="100%" alt="Claude scrolling through the SkyTux page in a browser, then typing a report in ONLYOFFICE">
+
+</details>
 
 ## What it can do
 
@@ -39,9 +72,10 @@ far. [More about it](#work-in-the-background)
 A pill says what it is doing, a light follows its mouse, and a wave shows where it is about to press.
 </td>
 <td width="50%" valign="top">
-<img src="docs/box.gif" width="100%" alt="A box at the top of the screen shows the answer of the assistant, and the user writes the next request in it">
-<h3>Write without leaving your window</h3>
-Click the pill, or let the assistant open a box at the top of the screen, and write there.
+<img src="docs/write.gif" width="100%" alt="While the assistant writes a picnic list, the user clicks the pill and types: Add lemons too. The assistant goes on and adds them">
+<h3>Write to it at any time <sup>new in 0.4.0</sup></h3>
+Click the pill and type, also while it works. It reads that and goes on, and you do not have to go back to the chat. KDE Plasma
+and GNOME.
 </td>
 </tr>
 <tr>
@@ -59,32 +93,15 @@ Take back a permission, and decide about updates and finished work, in one windo
 </table>
 
 It sees a window only when it asks for a picture of it. In there it clicks, drags, scrolls, types and presses keys, and it can
-start applications. **Move your mouse and it stops** until you say "go on".
+start applications. **Move your mouse and it stops** until you write in the pill or say "go on" in
+the chat.
 
 **SkyTux collects nothing.** The pictures do go to the assistant, so its provider receives them. SkyTux itself uses the
 network for one thing: when a session starts, it asks GitHub for the latest version and, only if you agree, installs it. See
 [Update](#update).
 
-<details>
-<summary><b>Watch three longer tasks</b> (sped up)</summary>
-<br>
-
-**Drawing a landscape in Affinity**
-
-<img src="docs/demo.gif" width="100%" alt="Claude drawing a sunset over mountains in Affinity with the mouse and keyboard, sped up">
-
-**Sorting 200 files into folders**
-
-<img src="docs/demo-files.gif" width="100%" alt="Claude filtering mixed files in Dolphin and moving them into seven folders">
-
-**Reading a web page and filling in a report**
-
-<img src="docs/demo-report.gif" width="100%" alt="Claude scrolling through the SkyTux page in a browser, then typing a report in ONLYOFFICE">
-
-</details>
-
-<sub>SkyTux keeps its pill, bar and box out of screenshots. For the pictures above it ran on a desktop of its own with that
-turned off. A script played your part there, and the clicks in the picture with the pill.</sub>
+<sub>SkyTux keeps its pill, bar and box out of screenshots. For the small pictures above it ran on a desktop of its own with that
+turned off, and a script played your part and the chat's.</sub>
 
 ## Install
 
@@ -203,7 +220,8 @@ minutes.
   at once, tell the assistant to keep listening.
 
 While the assistant uses the mouse, clicks go through the pill to what is behind it. The penguin belongs to the chat that used
-SkyTux last. On GNOME this needs the extension of this version, see [Update](#update), and notifications cover the pill.
+SkyTux last. It goes after five minutes without work, or at once with a right click, and comes back when the assistant works
+again. On GNOME all this needs the extension of this version, see [Update](#update), and notifications cover the pill.
 
 **Or tell the assistant to listen,** and a box opens in the same place. Return sends what you wrote to the chat you have open.
 The box closes while the assistant works, and comes back with its answer. Click in it first: only the first box takes the
