@@ -78,7 +78,9 @@ _TOOLS = [
           "they typed there themselves: carry it out like a message in this chat, then call listen again with your answer "
           "in say, in one or two sentences. If nothing has come yet, call it again without a word. Stop when the user "
           "closes the box or tells you to. Only on KDE Plasma and GNOME.",
-          {"say": {"type": "string", "description": "Your answer to the last request, shown above the box"}}),
+          {"say": {"type": "string", "description": "Your answer to the last request, shown above the box"},
+           "quiet": {"type": "boolean", "description": "true to wait without the box, when the user wants to be able to "
+                     "write at any time: they click the penguin at the top of the screen. Only on KDE Plasma and GNOME"}}),
     _tool("finish", "End the work in the background: close the hidden desktop with everything in it, and open the files "
           "that came out of the work on the user's screen. The user is told there that the work is done, and is asked "
           "first unless they have chosen otherwise. Save them first, because what is not saved is lost.",
@@ -102,7 +104,9 @@ _INSTRUCTIONS = (
     "sending, buying, deleting or publishing. The first time you use an application, a permission window may open on "
     "their screen: say so in one sentence before the call, unless windows reports 'granted'. The call waits for their "
     "click. Only that click counts. The user stops you by moving the mouse. When a result says so, call no more tools: "
-    "tell them in one sentence how far you got, and wait for their next message. "
+    "tell them in one sentence how far you got, and wait for their next message. On KDE Plasma and GNOME they can also click the "
+    "pill at the top of the screen and write there while you work. A result then ends with 'The user typed in the box: ...': "
+    "treat that like a message in this chat that has just come, and change what you do accordingly. "
     "When the user wants something done in the background, pass background to open and to every later call for it, save "
     "the result in a file and call finish with it. If you can start an agent that works in the background, let it do this, "
     "so that the user can go on in this chat. It is for files and documents, not for browsers. A bar on their screen "
@@ -179,6 +183,11 @@ _HELD = ("The user has taken over the background desktop with the switch in its 
 _TOUCHED = "The user has worked on the background desktop themselves. Take a new screenshot before going on."
 _NONE = "There is no background desktop. Call open with background to start one."
 
+_WRITING = 600  # seconds for which a call waits while the user is writing
+_REACH = 3  # seconds in which the user can get from taking the mouse to the pill and click it
+_TYPED = "The user typed in the box: "
+_BUSY = "The user is still writing to you in the box at the top of the screen. Nothing was done. Try again."
+
 _LISTEN = 1500  # seconds; Claude Code gives up on a call that has been silent for 30 minutes
 
 
@@ -212,6 +221,9 @@ class Server:
         self._hidden = None  # the pilot of the desktop on which it works in the background
         self._stopped = False  # whether the user has ended that and not told the assistant to go on
         self._taken = False  # whether the user has taken the mouse and not told the assistant to go on
+        self._note = None  # the pill in which the user can write at any time
+        self._unread = []  # what was written in one that has ended since
+        self._notes = 3  # how often it may fail to open before that is given up
         self._heard = False  # whether the box has been open since the user asked for it
         self._requests = queue.SimpleQueue()
         self._pending = {}
@@ -320,7 +332,8 @@ class Server:
             return ("app" in args and args.keys() <= {"app", "go_on"} and type(args["app"]) is str
                     and len(args["app"]) <= 200 and type(args.get("go_on", False)) is bool)
         if name == "listen":
-            return args.keys() <= {"say"} and type(args.get("say", "")) is str
+            return (args.keys() <= {"say", "quiet"} and type(args.get("say", "")) is str
+                    and type(args.get("quiet", False)) is bool)
         if name == "updates":
             return args.keys() == {"choice"} and args["choice"] in ("auto", "ask", "install")
         if name == "act":
@@ -335,6 +348,56 @@ class Server:
             pilot.desktop.close()
 
     def _call(self, params, event):
+        """Carry out a call, and add what the user has written at the top of the screen meanwhile."""
+        def going():
+            return event is None or not event.is_set()
+
+        name = params["name"]
+        front = name in ("open", "act", "screenshot", "listen") and not params.get("arguments", {}).get("background")
+        # Each of these may take the keyboard away from the user.
+        if front and self._note is not None and not self._note.written(_WRITING, going):
+            return {"content": [{"type": "text", "text": _BUSY}], "isError": True}
+        if name in ("open", "act"):
+            if texts := self._typed(event):  # it may change what they want
+                return {"content": [{"type": "text", "text": "Nothing was done, because the user has written first."}, *texts]}
+        if self._note is not None:
+            self._note.begin()
+        try:
+            return self._answer(params, event, going)
+        finally:
+            if self._note is not None:
+                self._note.end()
+
+    def _answer(self, params, event, going):
+        result = self._perform(params, event)
+        note = self._note
+        if note is not None and result.get("isError"):
+            # They may have taken the mouse to click the pill.
+            if "taken" in result:
+                note.expect(True, stopped=True)
+                note.wait(_REACH, going)
+            note.written(_WRITING, going)
+            note.expect(False)
+        taken = result.pop("taken", None)
+        if texts := self._typed(event):
+            if taken is not None:
+                return {"content": [{"type": "text", "text": f"{taken} They did that to write to you, so you may go on, with "
+                                     "a new screenshot first."}, *texts]}
+            result["content"] = [*result["content"], *texts]
+        return result
+
+    def _typed(self, event=None):
+        """What the user has written in the pill. That also tells the assistant to go on."""
+        if event is not None and event.is_set():
+            return []  # nobody reads the answer to a call that was cancelled, so the next one gets it
+        texts, self._unread = self._unread, []
+        if self._note is not None:
+            texts += self._note.take()
+        if texts:
+            self._written()
+        return [{"type": "text", "text": _TYPED + text} for text in texts]
+
+    def _perform(self, params, event):
         job = Job()
         if event is not None:
             job.cancelled = event
@@ -364,7 +427,7 @@ class Server:
             return {"content": self._tell(content)}
         except Taken as error:
             self._taken = True
-            return {"content": [{"type": "text", "text": f"{error} {_TAKEN}"}], "isError": True}
+            return {"content": [{"type": "text", "text": f"{error} {_TAKEN}"}], "isError": True, "taken": str(error)}
         except Stop as error:
             return {"content": [{"type": "text", "text": str(error)}], "isError": True}
 
@@ -383,6 +446,8 @@ class Server:
             self._drop_desktop()
         if self._pilot is None:
             self._pilot = Pilot(self._desktop_factory(), self._policy)
+            if self._note is not None and self._note.alive:
+                self._pilot.desktop.note(self._note)
         return self._pilot.desktop
 
     def _drop_hidden(self):
@@ -477,6 +542,12 @@ class Server:
     def _listen(self, args, job):
         """Other sessions can use the desktop meanwhile, and a request in this one ends the wait."""
         desktop = self._front()
+        if args.get("quiet"):
+            return self._listen_quietly(desktop, job)
+        if self._note is not None:
+            if texts := self._typed(job.cancelled):
+                return "\n".join(text["text"] for text in texts)
+            self._note.hide()  # the box is in the same place
         idle = time.monotonic() + _IDLE
 
         def waiting():
@@ -500,7 +571,55 @@ class Server:
             self._heard = False
             return "The user closed the box and does not want you to listen any more."
         self._written()
-        return f"The user typed in the box: {text}"
+        return _TYPED + text
+
+    def _listen_quietly(self, desktop, job):
+        """Wait until the user writes in the pill."""
+        if desktop.locked(job):
+            raise Stop("The screen is locked.")
+        with session_lock():  # so that the pill of the session that was there before makes room
+            self._open_note(job)
+        if self._note is None:
+            raise Stop("SkyTux could not show the pill. It can only wait without the box on KDE Plasma and, with the "
+                       "extension of this version, on GNOME. See Update in the README.")
+        self._note.show()
+        self._note.expect(True)
+        start, paused = time.monotonic(), False
+        try:
+            while time.monotonic() - start < _LISTEN and self._requests.empty() and self._note.alive:
+                if job.cancelled.is_set():
+                    raise Stop("Cancelled.")
+                if not paused and time.monotonic() - start > _IDLE:
+                    paused = True
+                    desktop.pause()
+                self._note.wait(0.5)
+                if texts := self._typed(job.cancelled):
+                    return "\n".join(text["text"] for text in texts)
+                if self._note.open:
+                    time.sleep(0.05)
+            return "Nothing yet."
+        finally:
+            self._note.expect(False)
+
+    def _open_note(self, job):
+        """Show the pill, if this desktop has one. Without it the desktop draws one that only tells."""
+        opener = getattr(self._pilot.desktop, "note", None)
+        if opener is None or not self._notes or self._pilot.desktop.locked(job):
+            return
+        if self._note is None or not self._note.alive:
+            last = self._note
+            if last is not None:
+                self._unread += last.take()
+            self._note = opener(last)
+            if self._note is None:
+                self._notes = 0
+            elif not self._note.alive:
+                self._note = None
+                self._notes -= 1
+            else:
+                self._notes = 3
+        else:
+            opener(self._note)  # the desktop may be a new one
 
     @staticmethod
     def _use(pilot, params, job):
@@ -522,9 +641,17 @@ class Server:
         try:
             job.check()
             self._front()
+            if params["name"] != "windows":
+                self._open_note(job)
+            if self._note is not None:
+                self._note.through(True)
+                if params["name"] != "windows" and (self._note.open or params["name"] != "screenshot" and self._note.busy):  # since the last look
+                    raise Stop("Nothing was done, because the user has just begun to write to you.")
             self._pilot.begin()
             return self._use(self._pilot, params, job)
         finally:
+            if self._note is not None:
+                self._note.through(False)
             if self._pilot is not None:
                 self._pilot.end()
                 try:
@@ -557,4 +684,8 @@ class Server:
             try:
                 self._drop_hidden()
             finally:
-                self._drop_desktop()
+                try:
+                    self._drop_desktop()
+                finally:
+                    if self._note is not None:
+                        self._note.close()

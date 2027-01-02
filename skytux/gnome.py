@@ -1,7 +1,11 @@
 import json
+import threading
+import time
 
+from . import settings
 from .glow import Sign
 from .model import Job, Rect, Scene, Stop, Window
+from .note import WORDS, Note
 
 _SHELL = "org.gnome.Shell"
 _OURS = "org.skytux.Shell"
@@ -10,6 +14,71 @@ _MISSING = {f"org.freedesktop.DBus.Error.{name}" for name in ("UnknownMethod", "
 
 class _Missing(Stop):
     """The extension does not answer to this."""
+
+
+class Pill(Note):
+    """The pill the extension draws. Each answer says what the user has done that this end does not know of yet."""
+
+    def __init__(self, shell, last=None):
+        self._shell = shell
+        self._seen = 0
+        self._got = last._got if last is not None else 0  # the number of the last text that has arrived
+        self.old = False  # whether the extension is too old for this
+        super().__init__()
+
+    def _start(self):
+        self._say(words=WORDS[settings.language()])
+        if self.alive:
+            threading.Thread(target=self._listen, daemon=True).start()
+
+    def _write(self, said):
+        try:
+            self._take(self._shell.note(Job(1), "Say", said | {"got": self._got}))
+        except _Missing:
+            self.old = True
+            raise OSError from None
+        except Stop:
+            pass  # The shell is slow. It still gets this, and before all that follows, and Hear tells the rest.
+        self._ready = said.get("number", self._ready)
+
+    def _take(self, answer):
+        """Answers to two threads may come in any order."""
+        with self._changed:
+            for number, text in answer["texts"]:
+                if number > self._got:
+                    self._got = number
+                    self._texts.append(text)
+            if answer["number"] > self._seen:
+                self._seen, self.open = answer["number"], answer["open"]
+            self._changed.notify_all()
+
+    def _listen(self):
+        failed = 0
+        while self.alive and failed < 5:
+            try:
+                answer = self._shell.note(Job(30), "Hear", {"seen": self._seen, "got": self._got})
+            except _Missing:
+                break
+            except Stop:
+                failed += 1
+                time.sleep(0.2)
+                continue
+            failed = 0
+            if self.alive:
+                self._take(answer)
+        with self._changed:
+            self.alive = self.open = False
+            self._changed.notify_all()
+
+    def close(self):
+        with self._changed:
+            alive, self.alive, self.open = self.alive, False, False
+            self._changed.notify_all()
+        if alive:
+            try:
+                self._write({"gone": True})
+            except OSError:
+                pass  # the extension notices when this program ends
 
 
 class Gnome:
@@ -25,8 +94,10 @@ class Gnome:
 
     def _shell(self, job, method, *args):
         # The object sits on the shell's own connection, so no other program can answer in its place.
+        return self._call(Job(min(2, job.left), job.cancelled), job, method, *args)
+
+    def _call(self, deadline, job, method, *args):
         job.check()
-        deadline = Job(min(2, job.left), job.cancelled)
         try:
             return self.bus.call(_SHELL, "/org/skytux/Shell", _OURS, method, f"({'s' * len(args)})", args, deadline)[0]
         except self.bus.glib.Error as error:
@@ -35,6 +106,12 @@ class Gnome:
                 raise _Missing("The SkyTux extension is not running in GNOME Shell, or the screen is locked. "
                                "See Install in the README.") from None
             raise Stop("GNOME Shell could not answer the desktop query.") from None
+
+    def note(self, job, method, said):
+        try:
+            return json.loads(self._call(job, job, method, json.dumps(said)))
+        except ValueError:
+            raise Stop("GNOME Shell could not answer.") from None
 
     def look(self, job):
         try:

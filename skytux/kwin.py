@@ -33,7 +33,9 @@ function reserved(w) {
 }
 // What SkyTux shows the user lets clicks through and is in no picture.
 const light = w => w.pid === -1 && w.excludeFromCapture === true && ["skytux-glow", "skytux-pill", "skytux-ring"].includes(w.caption);
-const windows = workspace.stackingOrder.filter(w => !light(w)).map(w => {
+// So does the pill in which the user can write, while the assistant uses the mouse. Its process belongs to this one.
+const note = w => target && w.pid === target && w.caption === "skytux-note-through";
+const windows = workspace.stackingOrder.filter(w => !light(w) && !note(w)).map(w => {
     const resourceClass = w.resourceClass;
     const app = resourceClass instanceof ArrayBuffer
         ? String.fromCharCode(...new Uint8Array(resourceClass)) : String(resourceClass);
@@ -190,7 +192,8 @@ class KWin:
                     context.pop_thread_default()
 
     def look(self, job):
-        data = self._run(job, _SCENE)
+        note = getattr(self.glow, "note", None)
+        data = self._run(job, _SCENE, note.pid if note is not None and note.alive else None)
         windows = tuple(Window(**(entry | {"frame": Rect(*entry["frame"])})) for entry in data["windows"])
         screens = tuple(Rect(*screen) for screen in data["screens"])
         return Scene(windows, data["active"], tuple(data["pointer"]), screens, self._effects(job))

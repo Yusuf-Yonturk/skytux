@@ -10,7 +10,8 @@ from . import __version__
 _NEWS = (
     "The assistant can work in the background on a hidden desktop while the user goes on, and the user can watch it there and take part (KDE Plasma only). "
     "Moving the mouse stops the work on the screen until the user says to go on. "
-    "The user can write requests in a box at the top of the screen. "
+    "The user can write to the assistant at any time: by clicking the pill or the penguin at the top of the screen. "
+    "On GNOME that needs the new extension: copy it again, then log out and in. "
     "There is a window with settings."
 )
 

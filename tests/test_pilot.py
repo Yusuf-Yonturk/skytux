@@ -1698,7 +1698,7 @@ class MCPTests(unittest.TestCase):
         # Hyprland takes requests on local sockets, and grim makes its pictures. Neither reaches the network.
         local = {"hyprland.py": {"socket", "subprocess"}, "wayland.py": {"socket"},
                  "hidden.py": {"subprocess"}, "panel.py": {"subprocess"},  # the background desktop, and the bar that stops it
-                 "settings.py": {"subprocess"}, "watch.py": {"subprocess"},  # windows of their own
+                 "settings.py": {"subprocess"}, "watch.py": {"subprocess"}, "note.py": {"subprocess"},  # windows of their own
                  "frost.py": {"ctypes"},  # GTK has no call for the blur behind a window
                  "update.py": {"subprocess"}}  # git asks GitHub for the latest version, the only use of the network
         source = Path(__file__).resolve().parents[1] / "skytux"
@@ -1715,7 +1715,7 @@ class MCPTests(unittest.TestCase):
                             if node.func.attr == "CDLL":
                                 self.assertIn(first, ("'libgdk-3.so.0'", "'libwayland-client.so.0'"))
                             continue
-                        if path.name in ("hidden.py", "panel.py", "settings.py", "watch.py"):
+                        if path.name in ("hidden.py", "panel.py", "settings.py", "watch.py", "note.py"):
                             self.assertEqual(node.func.attr, "Popen")
                             self.assertTrue(first in ("command",)
                                             or first.startswith("[sys.executable, "), first)

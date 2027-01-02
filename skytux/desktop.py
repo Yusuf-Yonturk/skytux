@@ -6,11 +6,12 @@ from contextlib import contextmanager
 from . import apps, box
 from .bus import SessionBus
 from .camera import Camera
-from .gnome import Gnome
+from .gnome import Gnome, Pill
 from .hyprland import Hands, Hyprland, Pictures, running
 from .keys import parse
 from .kwin import KWin
 from .model import Job, Stop, Taken
+from .note import Note
 from .portal import Portal
 
 
@@ -159,6 +160,20 @@ class Desktop:
             self._shell.start(job, *apps.command(info))
         else:
             apps.start(self._shell.bus, job, info)
+
+    def note(self, last):
+        """The pill in which the user can write at any time, or None where there is none. The last one goes on if it can."""
+        if last is None or not last.alive:
+            if type(self._shell) is KWin:
+                last = Note()
+            elif isinstance(self._shell, Gnome):
+                last = Pill(self._shell, last)
+                if last.old:
+                    return None
+            else:
+                return None
+        self._shell.glow.note = last if last.alive else None
+        return last
 
     def hide(self, stopped):
         """Start a desktop next to this one that the user does not see. Calls stopped when they end it."""

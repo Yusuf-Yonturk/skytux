@@ -1,7 +1,8 @@
-"""Two things on a window that GTK 3 has no call for: blur behind its see-through parts, and a picture on a layer of its own.
+"""Things on a window that GTK 3 has no call for: blur behind its see-through parts, a picture on a layer of its own, and,
+without the cairo bindings for Python, the part of it that takes clicks.
 
 Both have to be sent over the connection on which GTK made the window, and that belongs to libwayland, so this one file calls
-C functions. Only the window for watching uses it, which is a process of its own.
+C functions. Only the window for watching and the pill use it, and each is a process of its own.
 """
 
 import ctypes
@@ -117,6 +118,19 @@ class _Wire:
             self._do(region, 1, *part)
         self._send(target, opcode, None, self._version(target), 0, ctypes.c_void_p(region))
         self._send(region, 0, None, 1, 1)  # 1: this ends it
+
+
+class Touch(_Wire):
+    """The part of a window that takes clicks. All others go to what is behind it."""
+
+    def only(self, *boxes):
+        """Has to be called again after each frame that GTK draws, because GTK may set its own."""
+        region = self._new(self._compositor, 1, self._region, None)
+        for box in boxes:
+            self._do(region, 1, *box)
+        self._send(self._surface, 5, None, self._version(self._surface), 0, ctypes.c_void_p(region))
+        self._send(region, 0, None, 1, 1)  # 1: this ends it
+        self._do(self._surface, 6)
 
 
 class Frost(_Wire):

@@ -412,6 +412,14 @@ class Sign(Light):
         self._ring = 0, 0, 0
         self._served = False
         self._words = words()
+        self.note = None  # the pill in which the user can write, if there is one. Then this draws none.
+
+    def _noted(self):
+        return self.note if self.note is not None and self.note.alive else None
+
+    def _shown(self):
+        """What the desktop draws."""
+        return ("", "", self._state[2]) if self._noted() else self._state
 
     def tell(self, doing, app=None, mouse=True, note="", point=None):
         """Say what the assistant does now, in which application, and whether it moves the mouse for that.
@@ -428,11 +436,20 @@ class Sign(Light):
         else:
             app = apps.label(app) or self._words["screen"]
         self._state = app, self._note or self._words[doing], mouse
+        if note := self._noted():
+            note.tell(*self._state[:2])
 
     def off(self, now=False):
         # After an action comes the picture of its result, and the assistant looks at that.
         self._state = self._state[0], self._words["look"], self._state[2]
+        if note := self._noted():
+            note.tell(*self._state[:2])
         super().off(now)
+
+    def _release(self):
+        super()._release()
+        if note := self._noted():
+            note.idle()
 
     def _serve(self):
         """Answer the desktop's questions on a thread of their own, because the others are busy with the work."""
@@ -441,7 +458,7 @@ class Sign(Light):
         context = glib.MainContext.new()
 
         def answer(_connection, _sender, _path, _interface, _method, _params, invocation, *_user_data):
-            invocation.return_value(glib.Variant("(ssbiii)", self._state + self._ring))
+            invocation.return_value(glib.Variant("(ssbiii)", self._shown() + self._ring))
 
         context.push_thread_default()
         try:

@@ -18,7 +18,7 @@ from skytux import apps
 from skytux.camera import Camera
 from skytux.desktop import Desktop
 from skytux.glow import _ENGLISH, _TURKISH, Glow
-from skytux.gnome import Gnome
+from skytux.gnome import Gnome, Pill
 from skytux.keys import parse
 from skytux.kwin import _SCENE, KWin
 from skytux.model import Job, Rect, Scene, Stop, Taken, Window
@@ -234,7 +234,14 @@ class KWinTests(unittest.TestCase):
         code = f"{rule} console.log(JSON.stringify({json.dumps([light, *others])}.map(light)))"
         answer = subprocess.run(["node", "-e", code], capture_output=True, text=True, check=True).stdout
         self.assertEqual(json.loads(answer), [True, True, True, False, False, False, False])
-        self.assertIn(".filter(w => !light(w))", _SCENE)
+        self.assertIn(".filter(w => !light(w) && !note(w))", _SCENE)
+        rule = next(line for line in _SCENE.splitlines() if line.startswith("const note"))
+        through = {"pid": 7, "caption": "skytux-note-through"}
+        pills = [through, through | {"caption": "skytux-note"}, through | {"pid": 8}]
+        for target, left_out in ((7, [True, False, False]), (None, [False] * 3)):
+            code = f"const target = {json.dumps(target)}; {rule} console.log(JSON.stringify({json.dumps(pills)}.map(w => !!note(w))))"
+            answer = subprocess.run(["node", "-e", code], capture_output=True, text=True, check=True).stdout
+            self.assertEqual(json.loads(answer), left_out)
 
     def test_timeout_still_unloads_and_removes_script(self):
         bus = FakeBus()
@@ -295,6 +302,64 @@ class GnomeTests(unittest.TestCase):
         with patch("skytux.desktop.box.ask") as ask, self.assertRaisesRegex(Stop, "older than SkyTux"):
             desktop.listen(Job(), "", 1, lambda: True, True, lambda: False)
         ask.assert_not_called()
+
+    def pill(self, *heard, last=None):
+        """One whose extension answers to Hear with these, and then no more."""
+        self.said, answers = [], iter(heard)
+        bus, call = self.gnome.bus, self.gnome.bus.call
+
+        def note(*args):
+            if args[3] not in ("Say", "Hear"):
+                return call(*args)
+            said = json.loads(args[5][0])
+            if args[3] == "Say":
+                self.said.append(said)
+                answer = self.replies.get("Say", {"number": 1, "open": False, "texts": []})
+            else:
+                answer = next(answers, BusError("org.freedesktop.DBus.Error.UnknownMethod"))
+            if isinstance(answer, Exception):
+                raise answer
+            return (json.dumps(answer),)
+
+        bus.call = note
+        return Pill(self.gnome, last)
+
+    def test_the_extension_tells_what_the_user_writes_and_each_text_comes_once(self):
+        first = {"number": 5, "open": False, "texts": [[4, "one"]]}
+        pill = self.pill({"number": 3, "open": True, "texts": []}, first, first,
+                         {"number": 2, "open": True, "texts": [[4, "one"], [6, "two"]]})  # late
+        end = time.monotonic() + 2
+        while pill.alive and time.monotonic() < end:
+            time.sleep(0.01)
+        self.assertEqual((pill.take(), pill.open, pill.alive), (["one", "two"], False, False))
+        self.assertIn("hint", self.said[0]["words"])
+        after = self.pill(last=pill)
+        self.assertEqual(self.said[0]["got"], 6)  # so the extension forgets what has arrived
+        self.assertFalse(after.old)
+
+    def test_what_the_user_has_just_opened_is_known_when_clicks_go_through(self):
+        block = threading.Event()
+        self.addCleanup(block.set)
+        with patch.object(Pill, "_listen", lambda _: block.wait(5)):
+            pill = self.pill()
+            self.replies["Say"] = {"number": 2, "open": True, "texts": []}
+            pill.through(True)
+            self.assertTrue(pill.open)
+            self.assertEqual(self.said[-1]["through"], True)
+            pill.close()
+            self.assertEqual((pill.alive, self.said[-1]["gone"]), (False, True))
+
+    def test_an_old_extension_goes_on_without_the_pill(self):
+        desktop = Desktop(shell=self.gnome, portal=SimpleNamespace(usable=True), camera=SimpleNamespace())
+        self.replies["Say"] = BusError("org.freedesktop.DBus.Error.UnknownMethod")
+        self.assertTrue(self.pill().old)
+        self.assertIsNone(desktop.note(None))
+        self.assertIsNone(self.gnome.glow.note)
+        self.replies["Say"] = BusError("org.freedesktop.DBus.Error.NoReply")  # only slow
+        with patch.object(Pill, "_listen", lambda _: None):
+            pill = desktop.note(None)
+            pill.through(False)
+        self.assertEqual((pill.old, self.said[-1]["through"]), (False, False))
 
     def test_text_goes_to_the_field_or_falls_back_to_keys(self):
         keys, seen, moves = [], [], []

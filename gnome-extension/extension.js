@@ -17,6 +17,8 @@ const INTERFACE = `<node><interface name="org.skytux.Shell">
 <method name="Type"><arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="s" direction="out"/></method>
 <method name="Place"><arg type="s" direction="in"/><arg type="b" direction="out"/></method>
 <method name="Locked"><arg type="b" direction="out"/></method>
+<method name="Say"><arg type="s" direction="in"/><arg type="s" direction="out"/></method>
+<method name="Hear"><arg type="s" direction="in"/><arg type="s" direction="out"/></method>
 </interface></node>`;
 const POPUPS = new Set([
     Meta.WindowType.DROPDOWN_MENU, Meta.WindowType.POPUP_MENU, Meta.WindowType.TOOLTIP,
@@ -257,6 +259,381 @@ const Pill = GObject.registerClass(class SkyTuxPill extends St.BoxLayout {
     }
 });
 
+const WRITING_WIDTH = 430; // as long as there is something to say, so that it does not shrink under the user's mouse
+const EMPTY = 60, PAUSE = 120; // seconds after which an empty box, and one with a text that nobody goes on with, closes
+const HEAR = 20; // seconds after which a program that waits for the user gets an answer in any case
+const TOLD = {app: 'string', doing: 'string', through: 'boolean', expect: 'boolean', stopped: 'boolean'};
+const WORDS = ['write', 'hint', 'close', 'sent', 'kept', 'stopped'];
+
+// The pill of a program that lets the user write to it at any time. When there is nothing to say, only the penguin is left.
+const WritingPill = GObject.registerClass({
+    Signals: {'write': {}, 'send': {param_types: [GObject.TYPE_STRING]}, 'shut': {}},
+}, class SkyTuxWritingPill extends St.BoxLayout {
+    _init() {
+        super._init({visible: false});
+        const face = new St.Widget({layout_manager: new Clutter.BinLayout(), y_align: Clutter.ActorAlign.CENTER});
+        face.add_child(new St.Widget({
+            style: 'width: 28px; height: 28px; border-radius: 14px; background-color: #ff7a00;',
+        }));
+        this._penguin = new Penguin();
+        face.add_child(this._penguin);
+        this.add_child(face);
+        const label = style => {
+            const text = new St.Label({style, y_align: Clutter.ActorAlign.CENTER});
+            text.clutter_text.ellipsize = Pango.EllipsizeMode.END;
+            this.add_child(text);
+            return text;
+        };
+        this._app = label('color: #ffffff; font-size: 14px; font-weight: 600; max-width: 200px;');
+        this._doing = label('color: #ffb066; font-size: 14px;');
+        this._doing.x_expand = true;
+        const icon = name => new St.Icon({
+            icon_name: name, style: 'icon-size: 16px; color: rgba(255, 255, 255, 0.75);', y_align: Clutter.ActorAlign.CENTER,
+        });
+        this._pencil = icon('document-edit-symbolic');
+        this.add_child(this._pencil);
+        this.entry = new St.Entry({
+            can_focus: true, x_expand: true, y_align: Clutter.ActorAlign.CENTER,
+            style: 'background-color: transparent; border: none; box-shadow: none; color: #ffffff; caret-color: #ff7a00; '
+                + 'font-size: 14px; padding: 0 2px; margin: 0; min-height: 0;',
+        });
+        this.entry.clutter_text.max_length = 4000;
+        this.entry.clutter_text.connect('activate', () => this.emit('send', this.entry.text));
+        this.entry.clutter_text.connect('key-press-event', (_text, event) => {
+            if (event.get_key_symbol() !== Clutter.KEY_Escape)
+                return Clutter.EVENT_PROPAGATE;
+            this.emit('shut');
+            return Clutter.EVENT_STOP;
+        });
+        this.add_child(this.entry);
+        this._close = new St.Button({
+            child: icon('window-close-symbolic'), style: 'padding: 4px;', y_align: Clutter.ActorAlign.CENTER,
+        });
+        this._close.connect('clicked', () => this.emit('shut'));
+        this.add_child(this._close);
+        this._place = null;
+        this._blink = 0;
+        this.connect('button-press-event', (_pill, event) => this._press(event.get_button() === 1));
+        this.connect('touch-event', (_pill, event) => this._press(event.type() === Clutter.EventType.TOUCH_BEGIN));
+    }
+
+    _press(counts) {
+        if (this.entry.visible)
+            return Clutter.EVENT_PROPAGATE; // or the cross would not notice it
+        if (counts)
+            this.emit('write');
+        return Clutter.EVENT_STOP;
+    }
+
+    // The next time it is drawn it is on the monitor with the mouse.
+    move() {
+        this._place = null;
+    }
+
+    draw({app, doing, through, open, stopped, said, words}) {
+        const text = said || (stopped ? words.stopped : doing);
+        const bare = !open && !text;
+        this._place = Main.layoutManager.monitors[this._place] ? this._place
+            : (Main.layoutManager.currentMonitor ?? Main.layoutManager.primaryMonitor)?.index ?? null;
+        // Nobody wants a penguin on a film.
+        if (this._place === null || bare && Main.layoutManager.monitors[this._place].inFullscreen) {
+            this.hide();
+            this._wink(null);
+            return;
+        }
+        this._app.text = said || stopped ? '' : app;
+        this._app.visible = !open && this._app.text !== '';
+        this._doing.text = text;
+        this._doing.visible = !open && !bare;
+        this._pencil.visible = !open && !bare;
+        this._pencil.opacity = through || said ? 0 : 255;
+        this.entry.visible = this._close.visible = open;
+        this.entry.hint_text = words.hint;
+        this._close.accessible_name = words.close;
+        this.accessible_name = words.write;
+        this.style = bare ? 'border: 1px solid transparent; height: 38px; padding: 0 5px;'
+            : 'background-color: rgba(24, 26, 32, 0.94); border: 1px solid rgba(255, 122, 0, 0.5); border-radius: 20px; '
+                + `height: 38px; padding: 0 12px 0 7px; spacing: 8px; width: ${WRITING_WIDTH - 21}px;`;
+        // While the assistant uses the mouse, clicks go to what is behind it.
+        if (this.reactive !== (!through || open)) {
+            this.reactive = !this.reactive;
+            this.queue_relayout(); // otherwise GNOME notices only when the mouse moves
+        }
+        this.show();
+        const area = Main.layoutManager.getWorkAreaForMonitor(this._place);
+        const [, , width] = this.get_preferred_size();
+        this.set_position(Math.round(area.x + (area.width - width) / 2), area.y + 12 * scaleFactor());
+        if (!this._blink)
+            this._wink(false);
+    }
+
+    rest() {
+        this.hide();
+        this._wink(null);
+    }
+
+    _wink(closed) {
+        if (this._blink)
+            GLib.source_remove(this._blink);
+        this._blink = 0;
+        if (closed === null)
+            return;
+        this._penguin.blink(closed);
+        this._blink = GLib.timeout_add(GLib.PRIORITY_DEFAULT, closed ? 130 : 2600, () => {
+            this._blink = 0;
+            this._wink(!closed);
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    destroy() {
+        this._wink(null);
+        super.destroy();
+    }
+});
+
+// What the user had begun to write to each program, and what it has not got yet. GNOME switches extensions off on the lock
+// screen, and this stays.
+const drafts = new Map();
+const unread = new Map();
+let lastNumber = 0;
+
+// Goes up even if the program or the extension starts anew, so that nobody takes a new text for an old one.
+function nextNumber() {
+    lastNumber = Math.max(lastNumber + 1, GLib.get_monotonic_time());
+    return lastNumber;
+}
+
+let desk = null;
+
+// The programs the user can write to. The pill belongs to the one that used the desktop last.
+class Notes {
+    constructor() {
+        // Right above the windows, so that menus, notifications and the overview cover it.
+        desk = new Overlay();
+        Main.layoutManager.uiGroup.insert_child_above(desk, global.window_group);
+        this._pill = new WritingPill();
+        desk.add_child(this._pill);
+        this._pill.connect('write', () => this._write());
+        this._pill.connect('send', (_pill, text) => this._send(text.trim()));
+        this._pill.connect('shut', () => this._shut());
+        this._pill.entry.clutter_text.connect('text-changed', () => {
+            this._changed = GLib.get_monotonic_time();
+        });
+        this._clients = new Map();
+        this._current = null;
+        this._said = this._look = 0;
+        global.display.connectObject('in-fullscreen-changed', () => this._draw(), this);
+        Main.layoutManager.connectObject('monitors-changed', () => this._draw(), this);
+        // A menu gives the keyboard back to where it was, and by then the box may be closed.
+        global.stage.connectObject('notify::key-focus', () => {
+            if (writing() && !this._current?.open)
+                global.stage.set_key_focus(null);
+        }, this);
+        // Some of these programs may have ended meanwhile, and that shows at once.
+        for (const name of new Set([...drafts.keys(), ...unread.keys()]))
+            this._client(name);
+    }
+
+    // What a program tells about itself, or asks for. The answer comes when that is so.
+    say(name, said) {
+        const client = this._client(name);
+        if (said.gone) {
+            this._end(name);
+            return this._answer(client, said);
+        }
+        for (const [key, type] of Object.entries(TOLD)) {
+            if (typeof said[key] === type)
+                client[key] = said[key];
+        }
+        for (const key of WORDS) {
+            if (typeof said.words?.[key] === 'string')
+                client.words[key] = said.words[key];
+        }
+        if (said.hide && this._current === client)
+            this._leave();
+        if (said.through || said.show) {
+            if (this._current !== client)
+                this._take(client);
+            if (!client.open)
+                this._pill.move();
+        }
+        if (this._current === client)
+            this._draw();
+        return this._answer(client, said);
+    }
+
+    // Answers as soon as there is something the program has not seen.
+    hear(name, said, invocation) {
+        const client = this._client(name);
+        this._reply(client);
+        client.waiting = [invocation, said, GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, HEAR, () => {
+            client.waiting[2] = 0;
+            this._reply(client);
+            return GLib.SOURCE_REMOVE;
+        })];
+        if (client.number > said.seen)
+            this._reply(client);
+    }
+
+    _client(name) {
+        let client = this._clients.get(name);
+        if (!client) {
+            client = {
+                name, app: '', doing: '', through: false, expect: false, stopped: false, open: false, said: '',
+                words: Object.fromEntries(WORDS.map(key => [key, ''])), number: nextNumber(), texts: unread.get(name) ?? [],
+                waiting: null,
+            };
+            client.watch = Gio.bus_watch_name(Gio.BusType.SESSION, name, Gio.BusNameWatcherFlags.NONE, null, () => this._end(name));
+            this._clients.set(name, client);
+        }
+        return client;
+    }
+
+    // Keeps each text until the program has said that it got it.
+    _answer(client, {got = 0}) {
+        client.texts = client.texts.filter(([number]) => number > got);
+        return JSON.stringify({number: client.number, open: client.open, texts: client.texts});
+    }
+
+    _reply(client) {
+        if (!client.waiting)
+            return;
+        const [invocation, said, timer] = client.waiting;
+        client.waiting = null;
+        if (timer)
+            GLib.source_remove(timer);
+        invocation.return_value(new GLib.Variant('(s)', [this._answer(client, said)]));
+    }
+
+    _forget(name) {
+        const client = this._clients.get(name);
+        if (!client)
+            return;
+        if (this._current === client)
+            this._leave();
+        this._clients.delete(name);
+        unread.set(name, client.texts);
+        Gio.bus_unwatch_name(client.watch);
+        this._reply(client);
+    }
+
+    // The program itself has ended. One that still waits for the user gets the pill back.
+    _end(name) {
+        const shown = this._current?.name === name;
+        this._forget(name);
+        drafts.delete(name);
+        unread.delete(name);
+        const next = shown && [...this._clients.values()].filter(client => client.expect && client.waiting).pop();
+        if (next)
+            this._take(next);
+    }
+
+    _take(client) {
+        this._leave();
+        this._current = client;
+        this._pill.entry.text = drafts.get(client.name) ?? '';
+        this._pill.move();
+        this._draw();
+    }
+
+    // Another program, or a window of this one, takes the place of the pill.
+    _leave() {
+        const client = this._current;
+        if (!client)
+            return;
+        this._shut();
+        this._quiet();
+        drafts.set(client.name, this._pill.entry.text);
+        this._current = null;
+        this._pill.rest();
+    }
+
+    _draw() {
+        if (this._current)
+            this._pill.draw(this._current);
+    }
+
+    _write() {
+        const client = this._current;
+        if (!client || client.through || client.open)
+            return;
+        this._quiet();
+        client.open = true;
+        client.number = nextNumber();
+        this._changed = GLib.get_monotonic_time();
+        this._draw();
+        this._pill.entry.grab_key_focus();
+        // The assistant waits for as long as it is open.
+        this._look = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 1, () => {
+            const limit = this._pill.entry.text.trim() ? PAUSE : EMPTY;
+            if (GLib.get_monotonic_time() - this._changed < limit * 1e6)
+                return GLib.SOURCE_CONTINUE;
+            this._look = 0;
+            this._shut();
+            return GLib.SOURCE_REMOVE;
+        });
+        this._reply(client);
+    }
+
+    _shut() {
+        const client = this._current;
+        if (!client?.open)
+            return;
+        if (this._look)
+            GLib.source_remove(this._look);
+        this._look = 0;
+        client.open = false;
+        client.number = nextNumber();
+        // The window that had the keyboard gets it back.
+        if (writing())
+            global.stage.set_key_focus(null);
+        this._draw();
+        this._reply(client);
+    }
+
+    _send(text) {
+        const client = this._current;
+        if (!client?.open || !text)
+            return;
+        this._pill.entry.text = '';
+        client.texts.push([nextNumber(), text]);
+        client.said = client.expect ? client.words.sent : client.words.kept;
+        this._shut();
+        this._said = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 3500, () => {
+            this._said = 0;
+            client.said = '';
+            this._draw();
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    _quiet() {
+        if (this._said)
+            GLib.source_remove(this._said);
+        this._said = 0;
+        if (this._current)
+            this._current.said = '';
+    }
+
+    destroy() {
+        global.stage.disconnectObject(this);
+        global.display.disconnectObject(this);
+        Main.layoutManager.disconnectObject(this);
+        for (const name of [...this._clients.keys()])
+            this._forget(name);
+        this._pill.destroy();
+        desk.destroy();
+        desk = null;
+    }
+}
+
+// Whether the user is writing to the assistant.
+function writing() {
+    const key = global.stage.key_focus;
+    return Boolean(key && desk?.contains(key));
+}
+
 let overlay = null;
 
 // Shows what the program that owns the name says it is doing.
@@ -438,8 +815,10 @@ function* shellParts(actor, area = [-Infinity, -Infinity, Infinity, Infinity]) {
         yield {id: shellId(actor), frame: [left, top, width, height]};
 }
 
-// The window that gets the keys, or null while a dialog of the shell inside that window gets them.
+// The window that gets the keys, or null while a dialog of the shell inside that window, or the pill, gets them.
 function focused() {
+    if (writing())
+        return null;
     const window = global.display.focus_window;
     const key = global.stage.key_focus;
     return key instanceof St.Widget && window?.get_compositor_private()?.contains(key) ? null : window;
@@ -471,7 +850,7 @@ function look() {
             windows.push({...part, app: 'gnome-shell', title: '', pid, shown: true, popup: false, parent: null, opacity: 1});
     };
     // What extensions draw behind the windows, such as a blurred wallpaper, comes first.
-    const layers = Main.layoutManager.uiGroup.get_children().filter(layer => layer !== overlay);
+    const layers = Main.layoutManager.uiGroup.get_children().filter(layer => layer !== overlay && layer !== desk);
     const behind = layers.indexOf(global.window_group);
     layers.slice(0, behind).forEach(addShellParts);
     const titled = isShared();
@@ -556,6 +935,26 @@ export default class SkyTuxExtension extends Extension {
                         invocation.return_value(new GLib.Variant('(b)', [done]));
                     });
             },
+            SayAsync: ([said], invocation) => {
+                let answer;
+                try {
+                    answer = this._notes.say(invocation.get_sender(), JSON.parse(said) ?? {});
+                } catch (error) {
+                    invocation.return_dbus_error('org.skytux.Error', error.message);
+                    return;
+                }
+                invocation.return_value(new GLib.Variant('(s)', [answer]));
+            },
+            HearAsync: ([said], invocation) => {
+                let heard;
+                try {
+                    heard = JSON.parse(said) ?? {};
+                } catch (error) {
+                    invocation.return_dbus_error('org.skytux.Error', error.message);
+                    return;
+                }
+                this._notes.hear(invocation.get_sender(), heard, invocation);
+            },
             Activate: id => {
                 const actor = global.get_window_actors().find(a => String(a.meta_window?.get_id()) === id);
                 if (actor)
@@ -563,6 +962,7 @@ export default class SkyTuxExtension extends Extension {
                 return Boolean(actor);
             },
         });
+        this._notes = new Notes();
         this._object.export(Gio.DBus.session, PATH);
         this._show = new Show();
     }
@@ -570,6 +970,9 @@ export default class SkyTuxExtension extends Extension {
     disable() {
         this._show.destroy();
         this._show = null;
+        // Programs that wait get an answer first.
+        this._notes.destroy();
+        this._notes = null;
         this._object.unexport();
         this._object = null;
     }
