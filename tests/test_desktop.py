@@ -273,6 +273,29 @@ class GnomeTests(unittest.TestCase):
         bus.call = call
         self.gnome = Gnome(bus)
 
+    def test_the_hidden_desktop_gets_the_users_keyboard_layouts(self):
+        values = {"mru-sources": [("xkb", "us")], "xkb-options": ["caps:swapescape", "bad\nline"],
+                  "sources": [("xkb", "tr+f"), ("ibus", "anthy"), ("xkb", "us"), ("xkb", "x\n[Other]")]}
+        settings = SimpleNamespace(get_value=lambda key: SimpleNamespace(unpack=lambda: values[key]), get_strv=values.get)
+        source = SimpleNamespace(lookup=lambda name, all: True)
+        self.gnome.bus.gio = SimpleNamespace(SettingsSchemaSource=SimpleNamespace(get_default=lambda: source),
+                                             Settings=SimpleNamespace(new=lambda name: settings))
+        self.assertEqual(self.gnome.keyboard(), "[Layout]\nUse=true\nLayoutList=us,tr\nVariantList=,f\n"
+                                                "ResetOldOptions=true\nOptions=caps:swapescape\n")
+        values.update({"mru-sources": [], "sources": [("ibus", "anthy")]})
+        self.assertIsNone(self.gnome.keyboard())
+        source.lookup = lambda name, all: None  # GNOME's settings are not installed
+        self.assertIsNone(self.gnome.keyboard())
+
+    def test_only_hyprland_has_no_background(self):
+        with patch("skytux.hidden.Hidden") as made:
+            desktop = Desktop(shell=self.gnome, portal=SimpleNamespace(), camera=SimpleNamespace())
+            self.assertIs(desktop.hide(print), made.return_value)
+            made.assert_called_once_with(desktop, self.gnome, print)
+            desktop = Desktop(shell=SimpleNamespace(), portal=SimpleNamespace(), camera=SimpleNamespace())
+            with self.assertRaisesRegex(Stop, "only work in the background on KDE Plasma and GNOME"):
+                desktop.hide(print)
+
     def test_scene_comes_from_the_shell_itself(self):
         scene = self.gnome.look(Job())
         self.assertEqual(scene.windows, (Window("5", "org.gnome.Nautilus", "Home", 7, Rect(1, 2, 3, 4), True, opacity=1),))

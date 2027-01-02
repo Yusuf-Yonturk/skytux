@@ -1,4 +1,4 @@
-"""A second KDE desktop that is on no monitor, with a mouse and keyboard of its own.
+"""A second desktop that is on no monitor, with a mouse and keyboard of its own. It is one of KDE, also where the user has GNOME.
 
 The assistant can work there while the user goes on with something else. It is a KWin of its own on a message bus of its
 own, so the programs in it know nothing of the user's desktop. They do share the user's files.
@@ -22,6 +22,7 @@ from pathlib import Path
 from . import apps
 from .bus import SessionBus
 from .desktop import Desktop
+from .gnome import Gnome
 from .kwin import KWin
 from .model import Rect, Stop
 from .panel import Panel
@@ -90,8 +91,8 @@ class _Bus(SessionBus):
 class Session:
     """The processes of the hidden desktop."""
 
-    def __init__(self, job):
-        for program, package in (("kwin_wayland", "KDE Plasma"), ("dbus-run-session", "D-Bus"), ("bwrap", "bubblewrap")):
+    def __init__(self, job, keyboard=None):
+        for program, package in (("kwin_wayland", "KWin, the package kwin"), ("dbus-run-session", "D-Bus"), ("bwrap", "bubblewrap")):
             if not shutil.which(program):
                 raise Stop(f"Working in the background needs {package}, which is not installed. See the README.")
         self._closing = threading.Lock()
@@ -102,7 +103,7 @@ class Session:
         self.folder = Path(tempfile.mkdtemp(prefix=_PREFIX, dir=runtime))
         self._held = self._hold(self.folder)
         try:
-            self._start(job)
+            self._start(job, keyboard)
         except BaseException:
             self.close()
             raise
@@ -131,7 +132,7 @@ class Session:
                 shutil.rmtree(folder, ignore_errors=True)
                 os.close(held)
 
-    def _start(self, job):
+    def _start(self, job, keyboard):
         folder = self.folder
         config = folder / "config"
         run = folder / "run"
@@ -140,8 +141,11 @@ class Session:
         (config / "kdeglobals").write_text("[KDE]\nAnimationDurationFactor=0\n")
         (folder / "bus.conf").write_text(_BUS.format(folder=run))
         own = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
-        if (own / "kxkbrc").is_file():
-            shutil.copyfile(own / "kxkbrc", config / "kxkbrc")  # the same keyboard layout
+        # The same keyboard layout. One in the user's own file may be left from a time with KDE.
+        if keyboard is not None:
+            (config / "kxkbrc").write_text(keyboard)
+        elif (own / "kxkbrc").is_file():
+            shutil.copyfile(own / "kxkbrc", config / "kxkbrc")
         os.mkfifo(folder / "orders", 0o600)
         # Open for both, because otherwise this would wait for the reader.
         self._orders = os.open(folder / "orders", os.O_RDWR | os.O_CLOEXEC)
@@ -477,7 +481,7 @@ class Hidden(Desktop):
         self.job = None  # the call that is running
         self.held = False  # whether the user is working there themselves
         self.touched = False  # whether they have done so since the assistant last looked
-        self._session = Session(Job(20))
+        self._session = Session(Job(20), shell.keyboard() if isinstance(shell, Gnome) else None)
         try:
             self._panel = Panel(self._stop, self._session.address, self._session.display, self._hold)
             shown = Shell(self._session, self._panel, shell)
