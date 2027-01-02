@@ -1,18 +1,19 @@
 <p align="center"><img src="docs/banner.png" width="100%" alt="SkyTux: Claude, using the windows on your Linux desktop"></p>
 
+<h3 align="center">You ask, Claude does it on your Linux desktop.</h3>
+
 <p align="center">
-<b>You ask, Claude does it on your screen.</b><br>
-An open-source alternative to OpenAI Skydive for Claude Code on Linux.
+An open-source alternative to OpenAI Skydive for Claude Code, on KDE Plasma, GNOME and Hyprland.<br>
+It is a local <a href="https://modelcontextprotocol.io">MCP</a> server, so it also works with Codex and ChatGPT.
 </p>
 
 <p align="center">
-<a href="https://yusufyonturk.com/skytux/">Website</a> ·
-<a href="#what-you-see-while-it-works">What you see</a> ·
-<a href="#install">Install</a> ·
+<a href="#install"><b>Install</b></a> ·
+<a href="#what-it-can-do">What it can do</a> ·
+<a href="#using-it">Using it</a> ·
 <a href="#permissions">Permissions</a> ·
 <a href="#risks">Risks</a> ·
-<a href="#tools">Tools</a> ·
-<a href="#how-it-works">How it works</a>
+<a href="https://yusufyonturk.com/skytux/">Website</a>
 </p>
 
 <p align="center">
@@ -20,128 +21,70 @@ An open-source alternative to OpenAI Skydive for Claude Code on Linux.
 <a href="https://www.opensourcealternatives.to/item/skytux"><img src="https://www.opensourcealternatives.to/badge-osa.svg" alt="As seen on Open Source Alternatives"></a>
 </p>
 
-<p align="center"><img src="docs/demo.gif" width="800" alt="Claude drawing a sunset over mountains in Affinity with the mouse and keyboard, sped up"></p>
+## New in 0.4.0: it works while you do
 
-<p align="center"><i>Claude draws a landscape in Affinity through SkyTux. All recordings here are sped up.</i></p>
+<p align="center"><img src="docs/background.gif" width="1000" alt="On the left you work out 12 x 8 + 4 in a calculator with your mouse. On the right a glass window shows the hidden desktop, where the assistant types into KWrite with a mouse of its own. A blue bar at the top has the buttons Watch and Stop"></p>
 
-| Sorting 200 files into folders | Reading a web page and filling in a report |
-|---|---|
-| ![Claude filtering mixed files in Dolphin and moving them into seven folders](docs/demo-files.gif) | ![Claude scrolling through the SkyTux page in a browser, then typing a report in ONLYOFFICE](docs/demo-report.gif) |
+Ask for something "in the background", and the assistant gets a hidden desktop with a mouse and keyboard of its own. You go
+on with yours. **Watch** shows its work live, a switch there lets you take part, and **Stop** ends it. Only on KDE Plasma so
+far. [More about it](#work-in-the-background)
 
-## What it does
+## What it can do
 
-- **Sees a window** when it asks for a picture of it, and only if you allowed that application.
-- **Clicks, types, scrolls and presses keys** in it, and starts applications.
-- **Works in front of you.** You see everything happen on your own screen. Move the mouse and it stops until you say "go on".
-- **Asks first.** It needs your permission before it looks at or uses an application. Known password managers and the
-  lock screen are always blocked.
-- **Collects nothing.** The pictures do go to the assistant, so its provider receives them. SkyTux itself uses the network
-  for one thing: when a session starts, it asks GitHub for the latest version and, only if you agree, installs it. See
-  [Update](#update).
+<table>
+<tr>
+<td width="50%" valign="top">
+<img src="docs/status.gif" width="100%" alt="A pill at the top says KCalc, adding up the bill. An orange light surrounds the mouse, and a wave spreads from the button it is about to press">
+<h3>You see every step</h3>
+A pill says what it is doing, a light follows its mouse, and a wave shows where it is about to press.
+</td>
+<td width="50%" valign="top">
+<img src="docs/box.gif" width="100%" alt="A box at the top of the screen shows the answer of the assistant, and the user writes the next request in it">
+<h3>Write without leaving your window</h3>
+Click the pill, or let the assistant open a box at the top of the screen, and write there.
+</td>
+</tr>
+<tr>
+<td width="50%" valign="top">
+<img src="docs/permission.png" width="100%" alt="SkyTux asks: May the AI assistant see and use Firefox? The answers are Deny, This time, Always and All applications">
+<h3>It asks first</h3>
+It needs your permission before it looks at or uses an application. Known password managers and the lock screen are always blocked.
+</td>
+<td width="50%" valign="top">
+<img src="docs/settings.png" width="100%" alt="The settings: what happens when background work is done, how new versions are installed, and the allowed applications with a button to remove each">
+<h3>You can change your mind</h3>
+Take back a permission, and decide about updates and finished work, in one window.
+</td>
+</tr>
+</table>
 
-It is a local [MCP](https://modelcontextprotocol.io) server, so it also works with Codex and ChatGPT.
+It sees a window only when it asks for a picture of it. In there it clicks, drags, scrolls, types and presses keys, and it can
+start applications. **Move your mouse and it stops** until you say "go on".
 
-## What you see while it works
+**SkyTux collects nothing.** The pictures do go to the assistant, so its provider receives them. SkyTux itself uses the
+network for one thing: when a session starts, it asks GitHub for the latest version and, only if you agree, installs it. See
+[Update](#update).
 
-<p align="center"><img src="docs/status.gif" width="720" alt="A pill with a penguin that says 'Firefox, filling in the search box', an orange light around the mouse, and a wave where it is about to click"></p>
+<details>
+<summary><b>Watch three longer tasks</b> (sped up)</summary>
+<br>
 
-- **An orange light** surrounds the mouse while the assistant uses it.
-- **A pill at the top of the screen** says which application it is in and what it is doing there. It also shows when the
-  assistant only looks at a window, and when it waits for your permission.
-- **A small wave** spreads from the place it is about to press.
+**Drawing a landscape in Affinity**
 
-The assistant describes its work in a few words of your language. If that would repeat text it types, SkyTux shows only
-the kind of step instead, such as "Typing".
+<img src="docs/demo.gif" width="100%" alt="Claude drawing a sunset over mountains in Affinity with the mouse and keyboard, sped up">
 
-None of this takes your clicks, and the assistant does not get it in its pictures. KDE Plasma and
-GNOME have all three, Hyprland only the light so far. On KDE Plasma, screenshots and screen recordings leave all of it
-out, so the picture above is drawn from the same code and not recorded. On GNOME, screenshots leave it out.
+**Sorting 200 files into folders**
 
-## Write to it from the top of the screen
+<img src="docs/demo-files.gif" width="100%" alt="Claude filtering mixed files in Dolphin and moving them into seven folders">
 
-Only on KDE Plasma and GNOME. Tell the assistant to listen, and a box opens at the top of the screen. What you write there and send
-with Return arrives in the chat you have open, so you do not have to go back to its window. The box closes while the
-assistant works, and comes back with its answer.
+**Reading a web page and filling in a report**
 
-The first box takes the keyboard. Later ones do not, because you may be writing somewhere else: click in the box first.
-Press Esc in it, or its cross, to end this. The assistant cannot see the box or type into it.
+<img src="docs/demo-report.gif" width="100%" alt="Claude scrolling through the SkyTux page in a browser, then typing a report in ONLYOFFICE">
 
-Claude Code moves a wait of more than two minutes to the background, so you can go on using the chat meanwhile.
+</details>
 
-## Let it work in the background
-
-Only on KDE Plasma. Tell the assistant to do something in the background, and it works on a second desktop that is on no
-monitor and has a mouse and keyboard of its own. You go on with your own work. A small blue bar at the top of your screen
-says what it is doing there, and its Stop button ends the work at once. Its Watch button opens a window that shows that desktop
-live, in a thin pane of glass, with a light on the assistant's mouse and a wave where it presses. At first you only watch:
-nothing you press reaches the work. Drag the picture to move the window, and double-click it to enlarge it. It closes when the
-work is done.
-
-To take part, turn on the switch at the top of that window. Your mouse and keyboard then work on the hidden desktop, and the
-assistant waits until you turn it off or close the window. After that it has to look at the screen again before it goes on. While
-the switch is on, move the window by its penguin.
-
-When the work is done, the bar says so and asks whether to open the files that came out of it. The question stays until you
-answer it. The first time, you can untick "Ask every time" there. Files then open without a question, and the bar only tells
-you. If your screen was locked, it waits until you are back. You can change your choice in the settings, which the gear opens.
-
-- It is for files and documents. Browsers, web applications, Flatpaks and Snaps do not work there yet. Neither does an
-  application that you have running yourself, unless it belongs to KDE or GNOME, because it could open on your screen.
-- It needs `bubblewrap`, which many systems have already: `sudo pacman -S --needed bubblewrap`.
-- Applications that need X11 do not work there, for example those that run in Wine.
-- The hidden desktop takes about 200 MB of memory, and as much more as the applications on it need. All of that is free
-  again when the work ends.
-- Moving your mouse does not stop it. It still needs your permission for each
-  application, and asks on your screen.
-- Your files are the same in both places. Do not work on the same file at the same time.
-- Stop closes everything on that desktop. What was not saved is lost.
-- Locking your screen does not stop it.
-
-## Which desktops
-
-This is an early version.
-
-| Desktop | Tested | Not supported |
-|---|---|---|
-| **KDE Plasma** | 6.8, on one machine with one monitor at 125% scale | |
-| **GNOME** | Only in containers with one monitor: 51 at 100%, 125% and 200%; 46 (Ubuntu 24.04) and 50 (Ubuntu 26.04) at 100%. The pill, the wave and the box only on 51 at 100% | Other versions |
-| **Hyprland** | 0.57.2, only in a window on another desktop, not in a session of its own | Before 0.57 |
-
-## Permissions
-
-When the assistant wants to use an application for the first time, SkyTux opens this window. The assistant cannot see it
-or click in it.
-
-![SkyTux asking whether the assistant may use a browser, with the risks and four answers](docs/permission.png)
-
-Your answers mean:
-
-| Answer | What it allows |
-|---|---|
-| Deny | Nothing |
-| This time | This one call |
-| Always | This application from now on |
-| All applications | Every application from now on, including terminals and system settings |
-
-You can take back "Always" and "All applications" in the settings.
-
-Starting an installed application needs no permission. Looking at it or using it does.
-
-Some windows are always blocked: password managers, password prompts, the lock screen, the desktop's panel and its own
-permission dialogs, SkyTux's permission window and the Claude desktop app.
-
-Windows you have not allowed are painted black in the pictures.
-
-If you move the mouse while the assistant uses a window, it stops. That also works in the pauses in which it thinks about
-its next step, up to ten seconds long, once it has started an application or used the mouse or keyboard. Only a
-click in the window of your chat does not stop it then, because you may have to approve a step there.
-
-After that, SkyTux refuses to take pictures, click, type or start applications until the assistant says that you have told
-it to go on. SkyTux cannot check that, so to be sure, stop the assistant or, on KDE Plasma and GNOME, end the screen
-sharing in the panel.
-
-After five minutes without a request, SkyTux stops sharing the screen, mouse and keyboard, and shares them again with the
-next one. It keeps sharing them if the desktop would have to ask you again.
+<sub>SkyTux keeps its pill, bar and box out of screenshots. For the pictures above it ran on a desktop of its own with that
+turned off. A script played your part there, and the clicks in the picture with the pill.</sub>
 
 ## Install
 
@@ -198,6 +141,89 @@ The dialog can restore this choice in later sessions. If you let it, the desktop
 can use the applications you allowed without any further question. To pick another monitor or be asked again, delete
 `~/.local/state/skytux/portal-token`. To never store it, add `SKYTUX_REMEMBER=0` after the `PYTHONPATH` value in the
 command above.
+
+## Using it
+
+### Work in the background
+
+Only on KDE Plasma. Tell the assistant to do something in the background. It then works on a second desktop that is on no
+monitor, and a small blue bar at the top of your screen says what it is doing there.
+
+| | |
+|---|---|
+| **Watch** | Opens a window that shows that desktop live, with a light on the assistant's mouse and a wave where it presses. Drag the picture to move the window, double-click it to enlarge it. Nothing you press reaches the work. |
+| **The switch** in that window | Lets you take part with your own mouse and keyboard. The assistant waits until you turn it off or close the window, and looks at the screen again before it goes on. Meanwhile, move the window by its penguin. |
+| **Stop** | Ends the work at once and closes everything on that desktop. What was not saved is lost. |
+
+When the work is done, the window closes, and the bar asks whether to open the files that came out of it. The question stays
+until you answer it, and if your screen was locked, it waits until you are back. The first time, you can untick "Ask every
+time". Files then open without a question. The gear opens the settings, where you can change that.
+
+<details>
+<summary><b>What you need, and what does not work there yet</b></summary>
+<br>
+
+- It is for files and documents. Browsers, web applications, Flatpaks and Snaps do not work there yet. Neither does an
+  application that you have running yourself, unless it belongs to KDE or GNOME, because it could open on your screen.
+- It needs `bubblewrap`, which many systems have already: `sudo pacman -S --needed bubblewrap`.
+- Applications that need X11 do not work there, for example those that run in Wine.
+- The hidden desktop takes about 200 MB of memory, and as much more as the applications on it need. All of that is free
+  again when the work ends.
+- Moving your mouse does not stop it. It still needs your permission for each
+  application, and asks on your screen.
+- Your files are the same in both places. Do not work on the same file at the same time.
+- Locking your screen does not stop it.
+
+</details>
+
+### What you see while it works
+
+- **An orange light** surrounds the mouse while the assistant uses it.
+- **A pill at the top of the screen** says which application it is in and what it is doing there. It also shows when the
+  assistant only looks at a window, and when it waits for your permission.
+- **A small wave** spreads from the place it is about to press.
+
+The assistant describes its work in a few words of your language. If that would repeat text it types, SkyTux shows only
+the kind of step instead, such as "Typing".
+
+None of this is in the way of the assistant's clicks, and the assistant does not get it in its pictures. KDE Plasma and
+GNOME have all three, Hyprland only the light so far. On KDE Plasma, screenshots and screen recordings leave all of it
+out, so you will not find it in yours. On GNOME, screenshots leave it out.
+
+### Write to it from the top of the screen
+
+**On KDE Plasma and GNOME, click the pill** while the assistant works, or the penguin that is left when it does not, and write.
+Return sends it, and Esc or the cross closes it and keeps what you wrote. If you leave it, it closes by itself after one or two
+minutes.
+
+- **While it works,** moving your mouse to the pill stops it. It waits until you have written, gets your text at once and goes
+  on with it. You do not have to say "go on" in the chat.
+- **Between two steps,** your text comes before the next one, so the assistant reads it first.
+- **When it is idle,** your text is saved until it uses SkyTux again, because SkyTux cannot wake up a chat. To have it arrive
+  at once, tell the assistant to keep listening.
+
+While the assistant uses the mouse, clicks go through the pill to what is behind it. The penguin belongs to the chat that used
+SkyTux last. On GNOME this needs the extension of this version, see [Update](#update), and notifications cover the pill.
+
+**Or tell the assistant to listen,** and a box opens in the same place. Return sends what you wrote to the chat you have open.
+The box closes while the assistant works, and comes back with its answer. Click in it first: only the first box takes the
+keyboard by itself, because later you may be writing somewhere else. Esc, or its cross, ends this.
+
+The assistant cannot see what you write before you send it, or type there itself. Claude Code moves a wait of more than two
+minutes to the background, so you can go on using the chat meanwhile.
+
+### Stop it
+
+If you move the mouse while the assistant uses a window, it stops. That also works in the pauses in which it thinks about
+its next step, up to ten seconds long, once it has started an application or used the mouse or keyboard. Only a
+click in the window of your chat does not stop it then, because you may have to approve a step there.
+
+After that, SkyTux refuses to take pictures, click, type or start applications until you write in the pill, or the
+assistant says that you have told it to go on. SkyTux cannot check that, so to be sure, stop the assistant or, on KDE Plasma and GNOME, end the screen
+sharing in the panel.
+
+After five minutes without a request, SkyTux stops sharing the screen, mouse and keyboard, and shares them again with the
+next one. It keeps sharing them if the desktop would have to ask you again.
 
 ### Settings
 
@@ -262,6 +288,39 @@ rm -f ~/.local/share/applications/skytux.{desktop,svg}
 rm -r ~/.local/share/gnome-shell/extensions/skytux@yusuf-yonturk.github.io   # GNOME only
 ```
 
+## Permissions
+
+When the assistant wants to use an application for the first time, SkyTux opens a window that asks you. The assistant cannot see it
+or click in it.
+
+Your answers mean:
+
+| Answer | What it allows |
+|---|---|
+| Deny | Nothing |
+| This time | This one call |
+| Always | This application from now on |
+| All applications | Every application from now on, including terminals and system settings |
+
+You can take back "Always" and "All applications" in the settings.
+
+Starting an installed application needs no permission. Looking at it or using it does.
+
+Some windows are always blocked: password managers, password prompts, the lock screen, the desktop's panel and its own
+permission dialogs, SkyTux's permission window and the Claude desktop app.
+
+Windows you have not allowed are painted black in the pictures.
+
+## Which desktops
+
+This is an early version.
+
+| Desktop | Tested | Not supported |
+|---|---|---|
+| **KDE Plasma** | 6.8, on one machine with one monitor at 125% scale | |
+| **GNOME** | Only in containers with one monitor: 51 at 100%, 125% and 200%; 46 (Ubuntu 24.04) and 50 (Ubuntu 26.04) at 100%. The pill and the box on all three at 100%, the wave only on 51 | Other versions |
+| **Hyprland** | 0.57.2, only in a window on another desktop, not in a session of its own | Before 0.57 |
+
 ## Risks
 
 - In an allowed application the assistant can do whatever you can. In a browser that includes every site you are logged in
@@ -280,7 +339,11 @@ rm -r ~/.local/share/gnome-shell/extensions/skytux@yusuf-yonturk.github.io   # G
 - Applications are recognized by the name they report, and the built-in lists of terminals and password managers are
   incomplete. Deny anything you do not want the assistant to use.
 
-## Tools
+## For the curious
+
+<details>
+<summary><b>Tools</b></summary>
+<br>
 
 - `windows` lists the open windows and their permissions. It shows titles only for allowed applications, and says which
   window your mouse is over.
@@ -290,7 +353,7 @@ rm -r ~/.local/share/gnome-shell/extensions/skytux@yusuf-yonturk.github.io   # G
   it returns only single windows, because menus of other applications could not be painted over. If you put
   your mouse on something in it, the assistant learns where, so you can say "click this".
 - `listen` opens the box at the top of the screen and returns what you write in it. With `say` it shows the assistant's
-  last answer there.
+  last answer there. With `quiet` it waits without the box until you write in the pill.
 - `windows`, `open`, `screenshot` and `act` work on the hidden desktop when they are called with `background`. `finish`
   closes it, tells you that the work is done and opens the files that came out of it or asks you first, but only documents,
   pictures and the like.
@@ -303,11 +366,16 @@ rm -r ~/.local/share/gnome-shell/extensions/skytux@yusuf-yonturk.github.io   # G
   tab. In terminals, code editors, file managers and system settings it always has to look first.
   On KDE it can only type characters that your keyboard layout has a key for, and refuses other text.
 
-## How it works
+</details>
+
+<details>
+<summary><b>How it works</b></summary>
+<br>
 
 Input and video go through the XDG desktop portal (RemoteDesktop and ScreenCast). Frames are read from PipeWire. On KDE,
-window positions come from a short KWin script that is loaded over D-Bus. Another one draws the light, the pill and the
-wave while the assistant works, and unloads itself afterwards. On GNOME, they come from the extension.
+window positions come from a short KWin script that is loaded over D-Bus. Another one draws the light and the wave
+while the assistant works, and unloads itself afterwards. The pill is a small window of SkyTux. On
+GNOME, all of them come from the extension.
 
 The hidden desktop is a KWin without a monitor, on a message bus of its own without any services. SkyTux asks that KWin
 directly for pictures and input. It can do so only because it started it, and gets no such rights on your own desktop.
@@ -322,12 +390,32 @@ the lock screen has the keyboard, SkyTux does not type. Before it acts in a wind
 It does not need root or `uinput`. After the session ends nothing keeps running except the GNOME extension and the
 applications it opened.
 
-## Develop
+</details>
+
+<details>
+<summary><b>Develop</b></summary>
+<br>
 
 ```sh
 python -B -m unittest discover -s tests -t .   # no desktop needed
 python -B -m tests.live_check                  # uses a window of its own; asks for permission; needs python-cairo
 ```
+
+</details>
+
+## Thanks
+
+- [@abdullahnil](https://github.com/abdullahnil) made SkyTux work next to Blur my Shell and similar GNOME extensions
+  ([#5](https://github.com/Yusuf-Yonturk/skytux/pull/5)) and fixed the lost first click on GNOME
+  ([#6](https://github.com/Yusuf-Yonturk/skytux/pull/6)).
+- [@chill633](https://github.com/chill633) tried it on Ubuntu with KDE Plasma, and fixed lost characters and the window list
+  on a locked screen ([#2](https://github.com/Yusuf-Yonturk/skytux/pull/2)).
+- [@wilsonccccc](https://github.com/wilsonccccc) added SkyTux to the TensorBlock MCP Index
+  ([#1](https://github.com/Yusuf-Yonturk/skytux/pull/1)).
+
+And thank you to everyone who tried it or told me what they think of it. If you use it on another setup, an
+[issue](https://github.com/Yusuf-Yonturk/skytux/issues) with your desktop version, monitors and scale helps, also when all
+of it works.
 
 ## License
 
