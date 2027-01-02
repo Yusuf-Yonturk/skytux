@@ -6,7 +6,8 @@ what it does with clicks, and what the user has opened, closed and written.
 
 While the assistant uses the mouse, clicks go through the pill, because it may lie on a tab or a button. When the user
 moves the mouse, the assistant stops, and from then on the pill can be clicked. Between two calls it always can be. When
-there is nothing to say, only the penguin is left.
+there is nothing to say, only the penguin is left. It goes too when nothing happens for a while, or with a right click, and
+the next call brings it back.
 
 On GNOME the extension draws it and does the same. gnome.py has the server's end of that.
 """
@@ -32,6 +33,7 @@ WORDS = {
 }
 _WIDTH, _HEIGHT = 430, 46
 _EMPTY, _PAUSE = 60, 120  # seconds after which an empty box, and one with a text that nobody goes on with, closes
+_REST = 300  # seconds after which the penguin goes
 _CSS = b"""
 .skytux.bare { background: transparent; border-color: transparent; }
 .skytux label.doing { color: #ffb066; }
@@ -259,6 +261,7 @@ def main():
     tries = []
     timer = []
     touch = []  # while the window is there
+    rest = []  # since when there has been nothing to do
     written = [0, ""]  # when the text in the box last changed, and what it was
 
     def tell(**said):
@@ -427,10 +430,22 @@ def main():
                 written[:] = time.monotonic(), entry.get_text()
             elif time.monotonic() - written[0] > (_PAUSE if written[1].strip() else _EMPTY):
                 shut()  # the assistant waits for as long as it is open
+        if any(now[name] for name in ("hidden", "through", "open", "expect", "stopped", "doing", "said")):
+            rest.clear()
+        elif not rest:
+            rest.append(time.monotonic())
+        elif time.monotonic() - rest[0] > _REST:
+            vanish()
         return True
 
+    def pressed(_window, event):
+        if event.button == 3 and not now["through"] and not now["open"]:
+            vanish()
+            return True
+        return event.button == 1 and write()
+
     window.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
-    window.connect("button-press-event", lambda _, event: event.button == 1 and write())
+    window.connect("button-press-event", pressed)
     window.connect("key-press-event", lambda _, event: event.keyval == Gdk.KEY_Escape and not shut())
     window.connect("delete-event", lambda *_: True)
     close.connect("clicked", lambda _: shut())

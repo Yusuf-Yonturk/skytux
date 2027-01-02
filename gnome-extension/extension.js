@@ -261,13 +261,14 @@ const Pill = GObject.registerClass(class SkyTuxPill extends St.BoxLayout {
 
 const WRITING_WIDTH = 430; // as long as there is something to say, so that it does not shrink under the user's mouse
 const EMPTY = 60, PAUSE = 120; // seconds after which an empty box, and one with a text that nobody goes on with, closes
+const REST = 300; // seconds after which the penguin goes
 const HEAR = 20; // seconds after which a program that waits for the user gets an answer in any case
 const TOLD = {app: 'string', doing: 'string', through: 'boolean', expect: 'boolean', stopped: 'boolean'};
 const WORDS = ['write', 'hint', 'close', 'sent', 'kept', 'stopped'];
 
 // The pill of a program that lets the user write to it at any time. When there is nothing to say, only the penguin is left.
 const WritingPill = GObject.registerClass({
-    Signals: {'write': {}, 'send': {param_types: [GObject.TYPE_STRING]}, 'shut': {}},
+    Signals: {'write': {}, 'send': {param_types: [GObject.TYPE_STRING]}, 'shut': {}, 'dismiss': {}},
 }, class SkyTuxWritingPill extends St.BoxLayout {
     _init() {
         super._init({visible: false});
@@ -313,7 +314,13 @@ const WritingPill = GObject.registerClass({
         this.add_child(this._close);
         this._place = null;
         this._blink = 0;
-        this.connect('button-press-event', (_pill, event) => this._press(event.get_button() === 1));
+        this.connect('button-press-event', (_pill, event) => {
+            if (event.get_button() === 3 && !this.entry.visible) {
+                this.emit('dismiss');
+                return Clutter.EVENT_STOP;
+            }
+            return this._press(event.get_button() === 1);
+        });
         this.connect('touch-event', (_pill, event) => this._press(event.type() === Clutter.EventType.TOUCH_BEGIN));
     }
 
@@ -417,12 +424,14 @@ class Notes {
         this._pill.connect('write', () => this._write());
         this._pill.connect('send', (_pill, text) => this._send(text.trim()));
         this._pill.connect('shut', () => this._shut());
+        // The next call brings it back.
+        this._pill.connect('dismiss', () => this._leave());
         this._pill.entry.clutter_text.connect('text-changed', () => {
             this._changed = GLib.get_monotonic_time();
         });
         this._clients = new Map();
         this._current = null;
-        this._said = this._look = 0;
+        this._said = this._look = this._rest = 0;
         global.display.connectObject('in-fullscreen-changed', () => this._draw(), this);
         Main.layoutManager.connectObject('monitors-changed', () => this._draw(), this);
         // A menu gives the keyboard back to where it was, and by then the box may be closed.
@@ -546,12 +555,25 @@ class Notes {
         this._quiet();
         drafts.set(client.name, this._pill.entry.text);
         this._current = null;
+        this._draw();
         this._pill.rest();
     }
 
     _draw() {
-        if (this._current)
-            this._pill.draw(this._current);
+        const client = this._current;
+        if (client)
+            this._pill.draw(client);
+        const busy = !client || ['through', 'open', 'expect', 'stopped', 'doing', 'said'].some(key => client[key]);
+        if (busy && this._rest) {
+            GLib.source_remove(this._rest);
+            this._rest = 0;
+        } else if (!busy && !this._rest) {
+            this._rest = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, REST, () => {
+                this._rest = 0;
+                this._leave();
+                return GLib.SOURCE_REMOVE;
+            });
+        }
     }
 
     _write() {
