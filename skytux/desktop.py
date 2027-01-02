@@ -177,8 +177,8 @@ class Desktop:
 
     def hide(self, stopped):
         """Start a desktop next to this one that the user does not see. Calls stopped when they end it."""
-        if type(self._shell) is not KWin:
-            raise Stop("SkyTux can only work in the background on KDE Plasma.")
+        if not isinstance(self._shell, (KWin, Gnome)):
+            raise Stop("SkyTux can only work in the background on KDE Plasma and GNOME.")
         from .hidden import Hidden
 
         return Hidden(self, self._shell, stopped)

@@ -1,4 +1,5 @@
 import json
+import re
 import threading
 import time
 
@@ -148,3 +149,23 @@ class Gnome:
 
     def locked(self, job):
         return self._shell(job, "Locked")
+
+    def keyboard(self):
+        """The user's keyboard layouts in the form of KWin's file kxkbrc, the one in use first, or None if GNOME names none."""
+        gio, name = self.bus.gio, "org.gnome.desktop.input-sources"
+        # Asking for settings that are not installed would end this process.
+        if (source := gio.SettingsSchemaSource.get_default()) is None or source.lookup(name, True) is None:
+            return None
+        settings = gio.Settings.new(name)
+        found = []
+        for key in ("mru-sources", "sources"):
+            for kind, layout in settings.get_value(key).unpack():
+                # The others are input methods, which the hidden desktop does not have.
+                if kind == "xkb" and re.fullmatch(r"[\w+-]+", layout) and layout not in found:
+                    found.append(layout)
+        if not found:
+            return None
+        layouts, _, variants = zip(*(layout.partition("+") for layout in found[:4]))  # xkb takes no more than four
+        options = [option for option in settings.get_strv("xkb-options") if re.fullmatch(r"[\w:+-]+", option)]
+        return (f"[Layout]\nUse=true\nLayoutList={','.join(layouts)}\nVariantList={','.join(variants)}\n"
+                f"ResetOldOptions=true\nOptions={','.join(options)}\n")

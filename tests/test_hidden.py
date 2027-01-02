@@ -711,7 +711,7 @@ class HiddenTests(unittest.TestCase):
     def test_a_failure_while_it_starts_leaves_nothing(self):
         started = []
         real = hidden.Session
-        with (patch("skytux.hidden.Session", lambda job: started.append(real(job)) or started[-1]),
+        with (patch("skytux.hidden.Session", lambda job, keyboard=None: started.append(real(job)) or started[-1]),
               patch("skytux.hidden.Shell", side_effect=RuntimeError), self.assertRaises(RuntimeError)):
             hidden.Hidden(self.front, None, None)
         self.assertFalse(started[0].running or started[0].folder.exists())

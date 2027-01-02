@@ -39,7 +39,7 @@ mouse and it stops.
 Say "in the background", and it gets a hidden desktop with a mouse and keyboard of its own. You go on with yours. <b>Watch</b>
 shows its work live, and <b>Stop</b> ends it. <a href="#work-in-the-background">More about it</a>
 <br><br>
-<sub>Only KDE Plasma so far, for files and documents</sub>
+<sub>KDE Plasma and GNOME, for files and documents</sub>
 </td>
 </tr>
 </table>
@@ -163,7 +163,7 @@ command above.
 
 ### Work in the background
 
-Only on KDE Plasma. Tell the assistant to do something in the background. It then works on a second desktop that is on no
+On KDE Plasma and GNOME. Tell the assistant to do something in the background. It then works on a second desktop that is on no
 monitor, and a small blue bar at the top of your screen says what it is doing there.
 
 | | |
@@ -183,6 +183,9 @@ time". Files then open without a question. The gear opens the settings, where yo
 - It is for files and documents. Browsers, web applications, Flatpaks and Snaps do not work there yet. Neither does an
   application that you have running yourself, unless it belongs to KDE or GNOME, because it could open on your screen.
 - It needs `bubblewrap`, which many systems have already: `sudo pacman -S --needed bubblewrap`.
+- On GNOME it also needs KWin, the window manager of KDE, which draws the hidden desktop: `sudo pacman -S --needed kwin`. Your
+  own desktop stays GNOME. It takes over your keyboard layouts, but not input methods such as IBus.
+- It needs a graphics card, so it does not start in most virtual machines.
 - Applications that need X11 do not work there, for example those that run in Wine.
 - The hidden desktop takes about 200 MB of memory, and as much more as the applications on it need. All of that is free
   again when the work ends.
@@ -336,7 +339,7 @@ This is an early version.
 | Desktop | Tested | Not supported |
 |---|---|---|
 | **KDE Plasma** | 6.8, on one machine with one monitor at 125% scale | |
-| **GNOME** | Only in containers with one monitor: 51 at 100%, 125% and 200%; 46 (Ubuntu 24.04) and 50 (Ubuntu 26.04) at 100%. The pill and the box on all three at 100%, the wave only on 51 | Other versions |
+| **GNOME** | Only in containers with one monitor: 51 at 100%, 125% and 200%; 46 (Ubuntu 24.04) and 50 (Ubuntu 26.04) at 100%. The pill and the box on all three at 100%, the wave and the work in the background only on 51 at 100% | Other versions |
 | **Hyprland** | 0.57.2, only in a window on another desktop, not in a session of its own | Before 0.57 |
 
 ## Risks

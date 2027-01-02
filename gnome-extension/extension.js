@@ -903,8 +903,10 @@ function look() {
     };
 }
 
-// Put the box in which the user writes to the assistant at the top of the screen. Returns false until it is there. Only
-// the program the box belongs to can ask for that.
+const PILL_ROOM = 60; // from the top of the screen to below the pill
+
+// Put the bar of the work in the background at the top of the screen, below the pill. Returns false until it is there. Only
+// the program the bar belongs to can ask for that.
 function place(pid, focus) {
     const windows = global.get_window_actors().map(actor => actor.meta_window).filter(window => window);
     const window = windows.filter(w => w.get_pid() === pid && w.get_window_type() !== Meta.WindowType.TOOLTIP
@@ -916,9 +918,18 @@ function place(pid, focus) {
     const frame = window.get_frame_rect();
     if (!frame.width)
         return false;
-    const x = Math.round(area.x + (area.width - frame.width) / 2), y = area.y + 12 * scaleFactor();
+    const x = Math.round(area.x + (area.width - frame.width) / 2), gap = 8 * scaleFactor();
+    let y = area.y + PILL_ROOM * scaleFactor();
+    // The bar of another session may be there.
+    const others = windows.filter(w => w !== window && w.is_above() && w.get_wm_class() === 'skytux').map(w => w.get_frame_rect());
+    for (const other of others.sort((a, b) => a.y - b.y)) {
+        if (Math.abs(other.x + other.width / 2 - x - frame.width / 2) < 3
+            && other.y < y + frame.height + gap && other.y + other.height + gap > y)
+            y = other.y + other.height + gap;
+    }
     window.make_above();
     window.stick();
+    window.hide_from_window_list?.(); // not in every version
     const active = global.display.focus_window;
     if (focus) {
         if (active !== window)

@@ -138,7 +138,7 @@ def main():
 
     from . import box
     from .bus import SessionBus
-    from .kwin import KWin
+    from .desktop import _shell
     from .model import Job
 
     GLib.set_prgname("skytux")
@@ -220,7 +220,7 @@ def main():
     stop.connect("clicked", stopped)
     window.connect("delete-event", stopped)
     bus = SessionBus()
-    shell = KWin(bus)
+    shell = _shell(bus)
     tries = []
 
     def place():
